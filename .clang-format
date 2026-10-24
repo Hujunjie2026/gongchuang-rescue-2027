@@ -1,0 +1,19 @@
+# 本项目 C 代码格式（Code/Firmware 下我方手写代码）
+# CubeMX 生成代码（Core/、Drivers/、Middlewares/ 中 USER CODE 之外的部分）不手动格式化
+BasedOnStyle: LLVM
+Language: Cpp
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 100
+BreakBeforeBraces: Allman
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+PointerAlignment: Right
+AlignConsecutiveMacros: Consecutive
+AlignConsecutiveAssignments: None
+AlignTrailingComments: true
+SortIncludes: Never
+IndentCaseLabels: true
+SpaceAfterCStyleCast: false

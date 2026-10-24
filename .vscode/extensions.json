@@ -1,0 +1,12 @@
+{
+  "recommendations": [
+    "stmicroelectronics.stm32-vscode-extension",
+    "ms-vscode.cmake-tools",
+    "ms-vscode.cpptools",
+    "marus25.cortex-debug",
+    "ms-python.python",
+    "editorconfig.editorconfig",
+    "xaver.clang-format",
+    "anthropic.claude-code"
+  ]
+}

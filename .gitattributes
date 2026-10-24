@@ -1,0 +1,45 @@
+# 统一换行符：仓库内一律 LF，检出时由 Git 按平台处理
+* text=auto eol=lf
+
+# 源码与文档
+*.c     text eol=lf
+*.h     text eol=lf
+*.cpp   text eol=lf
+*.py    text eol=lf
+*.md    text eol=lf
+*.txt   text eol=lf
+*.json  text eol=lf
+*.yaml  text eol=lf
+*.yml   text eol=lf
+*.cmake text eol=lf
+CMakeLists.txt text eol=lf
+*.ld    text eol=lf
+*.s     text eol=lf
+
+# CubeMX 工程文件：按文本处理，但禁止自动合并（冲突时由 .ioc 锁持有人手工处理，见 AGENTS.md）
+*.ioc   text eol=lf merge=binary
+.mxproject text eol=lf merge=binary
+
+# Windows 脚本保留 CRLF
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+*.ps1   text eol=crlf
+
+# 二进制
+*.pdf  binary
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.webp binary
+*.xlsx binary
+*.docx binary
+*.pptx binary
+*.stp  binary
+*.step binary
+*.stl  binary
+*.3mf  binary
+*.f3d  binary
+*.dxf  binary
+*.kmodel binary
+*.mud  binary
+*.onnx binary

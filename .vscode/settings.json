@@ -1,0 +1,11 @@
+{
+  "files.encoding": "utf8",
+  "files.eol": "\n",
+  "files.insertFinalNewline": true,
+  "files.trimTrailingWhitespace": true,
+  "editor.formatOnSave": false,
+  "[c]": { "editor.defaultFormatter": "xaver.clang-format" },
+  "git.autofetch": true,
+  "git.pullBeforeCheckout": true,
+  "git.rebaseWhenSync": true
+}

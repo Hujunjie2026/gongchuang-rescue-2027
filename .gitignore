@@ -1,0 +1,79 @@
+# ===== 厂商资料 / 大文件（不入库，见 Docs/datasheets/INDEX.md）=====
+元器件资料/
+*.zip
+*.rar
+*.7z
+*.mp4
+*.avi
+*.mov
+
+# ===== STM32 / CMake / 编译产物 =====
+build/
+Build/
+Debug/
+Release/
+cmake-build-*/
+out/
+*.o
+*.d
+*.su
+*.elf
+*.hex
+*.bin
+*.map
+*.list
+*.lst
+*.axf
+*.cyclo
+compile_commands.json
+# CubeMX 自动备份与日志
+*.ioc.bak
+.mxproject.bak
+MXTmpFiles/
+# STM32CubeIDE / Eclipse 本地元数据（本项目用 VS Code + CMake）
+.metadata/
+.settings/
+*.launch
+# Keil（防止有人用旧工程）
+*.uvguix.*
+*.uvoptx
+Objects/
+Listings/
+DebugConfig/
+
+# ===== Python（Vision / Tools）=====
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.pytest_cache/
+*.egg-info/
+
+# ===== 测试数据 / 日志（大文件不入库，摘要写进 Docs/tests）=====
+logs/
+*.log
+sdlog_*.bin
+recordings/
+datasets/
+*.mp4
+
+# ===== 编辑器 / 系统 =====
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+~$*
+
+# ===== 密钥 / 本地配置（严禁入库）=====
+.env
+*.env
+secrets*
+*.pem
+*.key
+.runtime/
+.claude/settings.local.json
