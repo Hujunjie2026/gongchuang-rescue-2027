@@ -1,0 +1,216 @@
+/**
+ * @file test_cli.c
+ * @brief cli_dispatch() 的电脑端单元测试（seam A，2026-10-25 与用户确认）。
+ *
+ * 处理函数由测试提供，只记录自己收到的 argc/argv，用来观察 cli_dispatch 的行为。
+ * 期望值都是手写的字面量，来自 cli.h 里约定的规则。
+ */
+#include "unity.h"
+#include "cli.h"
+
+#include <string.h>
+
+/** 假处理函数收到的调用记录 */
+typedef struct
+{
+    int calls;                   /**< 被调用次数 */
+    int argc;                    /**< 最近一次的 argc */
+    char argv[CLI_MAX_ARGS][32]; /**< 最近一次的 argv 拷贝（原 argv 指向行缓冲区） */
+    cli_result_t ret;            /**< 要返回给 cli_dispatch 的值 */
+} spy_t;
+
+static spy_t spy_led;
+static spy_t spy_help;
+static spy_t spy_set;
+
+/**
+ * @brief 把一次调用记录进 spy。
+ * @param s    记录表
+ * @param argc 参数个数
+ * @param argv 参数
+ * @return s->ret，即测试预先设定的处理结果
+ */
+static cli_result_t spy_record(spy_t *s, int argc, char *argv[])
+{
+    s->calls++;
+    s->argc = argc;
+    // 拷贝而不是存指针：argv 指向测试里的行缓冲区，后续断言前它可能被复用
+    for (int i = 0; i < argc && i < CLI_MAX_ARGS; i++)
+    {
+        strncpy(s->argv[i], argv[i], sizeof s->argv[i] - 1);
+        s->argv[i][sizeof s->argv[i] - 1] = '\0';
+    }
+    return s->ret;
+}
+
+/**
+ * @brief led 命令的假处理函数。
+ * @param argc 参数个数
+ * @param argv 参数
+ * @return spy_led.ret
+ */
+static cli_result_t fake_led(int argc, char *argv[])
+{
+    return spy_record(&spy_led, argc, argv);
+}
+
+/**
+ * @brief help 命令的假处理函数。
+ * @param argc 参数个数
+ * @param argv 参数
+ * @return spy_help.ret
+ */
+static cli_result_t fake_help(int argc, char *argv[])
+{
+    return spy_record(&spy_help, argc, argv);
+}
+
+/**
+ * @brief set 命令的假处理函数。
+ * @param argc 参数个数
+ * @param argv 参数
+ * @return spy_set.ret
+ */
+static cli_result_t fake_set(int argc, char *argv[])
+{
+    return spy_record(&spy_set, argc, argv);
+}
+
+/** 测试用命令表：help 不带参数，led 正好带 2 个参数，set 带 0–7 个参数（凑满 CLI_MAX_ARGS） */
+static const cli_cmd_t table[] = {
+    {"help", 0, 0, fake_help, "list commands"},
+    {"led", 2, 2, fake_led, "led <0|1> <on|off>"},
+    {"set", 0, CLI_MAX_ARGS - 1, fake_set, "set <up to 7 values>"},
+};
+static const size_t table_n = sizeof table / sizeof table[0];
+
+/** @brief Unity 在每个测试前调用：清空所有调用记录，让测试互不影响。 */
+void setUp(void)
+{
+    memset(&spy_led, 0, sizeof spy_led);
+    memset(&spy_help, 0, sizeof spy_help);
+    memset(&spy_set, 0, sizeof spy_set);
+}
+
+/** @brief Unity 在每个测试后调用：本文件没有需要释放的资源。 */
+void tearDown(void)
+{
+}
+
+/** @brief 不带参数的命令：调用对应处理函数，argv[0] 是命令名。 */
+static void test_command_without_args_calls_its_handler(void)
+{
+    char line[] = "help";
+
+    TEST_ASSERT_EQUAL(CLI_OK, cli_dispatch(table, table_n, line));
+    TEST_ASSERT_EQUAL_INT(1, spy_help.calls);
+    TEST_ASSERT_EQUAL_INT(1, spy_help.argc);
+    TEST_ASSERT_EQUAL_STRING("help", spy_help.argv[0]);
+    TEST_ASSERT_EQUAL_INT(0, spy_led.calls);
+}
+
+/** @brief 带参数的命令：按空格拆开，argv 依次是命令名和各参数。 */
+static void test_args_are_split_on_spaces(void)
+{
+    char line[] = "led 0 on";
+
+    TEST_ASSERT_EQUAL(CLI_OK, cli_dispatch(table, table_n, line));
+    TEST_ASSERT_EQUAL_INT(1, spy_led.calls);
+    TEST_ASSERT_EQUAL_INT(3, spy_led.argc);
+    TEST_ASSERT_EQUAL_STRING("led", spy_led.argv[0]);
+    TEST_ASSERT_EQUAL_STRING("0", spy_led.argv[1]);
+    TEST_ASSERT_EQUAL_STRING("on", spy_led.argv[2]);
+}
+
+/** @brief 首尾空白被忽略，连续的空格和 Tab 只算一个分隔。 */
+static void test_extra_spaces_and_tabs_are_ignored(void)
+{
+    char line[] = "  led\t 1   off \t";
+
+    TEST_ASSERT_EQUAL(CLI_OK, cli_dispatch(table, table_n, line));
+    TEST_ASSERT_EQUAL_INT(3, spy_led.argc);
+    TEST_ASSERT_EQUAL_STRING("led", spy_led.argv[0]);
+    TEST_ASSERT_EQUAL_STRING("1", spy_led.argv[1]);
+    TEST_ASSERT_EQUAL_STRING("off", spy_led.argv[2]);
+}
+
+/** @brief 空行和只有空白的行：返回 CLI_EMPTY，不调用任何处理函数。 */
+static void test_empty_or_blank_line_is_empty(void)
+{
+    char empty[] = "";
+    char blank[] = " \t  ";
+
+    TEST_ASSERT_EQUAL(CLI_EMPTY, cli_dispatch(table, table_n, empty));
+    TEST_ASSERT_EQUAL(CLI_EMPTY, cli_dispatch(table, table_n, blank));
+    TEST_ASSERT_EQUAL_INT(0, spy_help.calls + spy_led.calls);
+}
+
+/** @brief 命令名精确匹配、区分大小写：前缀、多字符、大写都算未知命令，不调用处理函数。 */
+static void test_unknown_or_inexact_name_is_unknown(void)
+{
+    char foo[] = "foo";
+    char prefix[] = "le 0 on";
+    char longer[] = "helpme";
+    char upper[] = "LED 0 on";
+
+    TEST_ASSERT_EQUAL(CLI_ERR_UNKNOWN, cli_dispatch(table, table_n, foo));
+    TEST_ASSERT_EQUAL(CLI_ERR_UNKNOWN, cli_dispatch(table, table_n, prefix));
+    TEST_ASSERT_EQUAL(CLI_ERR_UNKNOWN, cli_dispatch(table, table_n, longer));
+    TEST_ASSERT_EQUAL(CLI_ERR_UNKNOWN, cli_dispatch(table, table_n, upper));
+    TEST_ASSERT_EQUAL_INT(0, spy_help.calls + spy_led.calls);
+}
+
+/** @brief 参数个数不在 [min_args, max_args] 内：返回 CLI_ERR_ARGC，不调用处理函数。 */
+static void test_wrong_arg_count_is_rejected(void)
+{
+    char too_few[] = "led 0";
+    char too_many[] = "led 0 on now";
+    char help_with_arg[] = "help led";
+
+    TEST_ASSERT_EQUAL(CLI_ERR_ARGC, cli_dispatch(table, table_n, too_few));
+    TEST_ASSERT_EQUAL(CLI_ERR_ARGC, cli_dispatch(table, table_n, too_many));
+    TEST_ASSERT_EQUAL(CLI_ERR_ARGC, cli_dispatch(table, table_n, help_with_arg));
+    TEST_ASSERT_EQUAL_INT(0, spy_help.calls + spy_led.calls);
+}
+
+/** @brief 正好 8 个词（命令名 + 7 个参数）可以执行；第 9 个词起返回 CLI_ERR_TOO_MANY，不调用处理函数。 */
+static void test_more_than_max_args_is_rejected(void)
+{
+    char eight[] = "set 1 2 3 4 5 6 7";
+    char nine[] = "set 1 2 3 4 5 6 7 8";
+
+    TEST_ASSERT_EQUAL(CLI_OK, cli_dispatch(table, table_n, eight));
+    TEST_ASSERT_EQUAL_INT(8, spy_set.argc);
+    TEST_ASSERT_EQUAL_STRING("7", spy_set.argv[7]);
+
+    TEST_ASSERT_EQUAL(CLI_ERR_TOO_MANY, cli_dispatch(table, table_n, nine));
+    TEST_ASSERT_EQUAL_INT(1, spy_set.calls);
+}
+
+/** @brief 处理函数报告失败时，cli_dispatch 原样返回它的结果。 */
+static void test_handler_result_is_returned(void)
+{
+    char line[] = "led 2 on";
+    spy_led.ret = CLI_ERR_HANDLER;
+
+    TEST_ASSERT_EQUAL(CLI_ERR_HANDLER, cli_dispatch(table, table_n, line));
+    TEST_ASSERT_EQUAL_INT(1, spy_led.calls);
+}
+
+/**
+ * @brief 测试入口：依次运行本文件的全部测试。
+ * @return 失败的测试个数，0 表示全部通过（ctest 据此判定）
+ */
+int main(void)
+{
+    UNITY_BEGIN();
+    RUN_TEST(test_command_without_args_calls_its_handler);
+    RUN_TEST(test_args_are_split_on_spaces);
+    RUN_TEST(test_extra_spaces_and_tabs_are_ignored);
+    RUN_TEST(test_empty_or_blank_line_is_empty);
+    RUN_TEST(test_unknown_or_inexact_name_is_unknown);
+    RUN_TEST(test_wrong_arg_count_is_rejected);
+    RUN_TEST(test_more_than_max_args_is_rejected);
+    RUN_TEST(test_handler_result_is_returned);
+    return UNITY_END();
+}

@@ -1,0 +1,64 @@
+/**
+ * @file cli.h
+ * @brief 文本命令行解析：把一行文字拆成参数，在命令表里查找命令并调用其处理函数。
+ *
+ * 纯 C 模块，不依赖 HAL 和 FreeRTOS，可在电脑上用 Unity 测试（tests/test_cli.c）。
+ * 需求来源：Code/Firmware/README.md §8「上电自检固件 v0」的命令表。
+ *
+ * 用法：调用方准备一张 cli_cmd_t 命令表，收到一整行后调用 cli_dispatch()。
+ * 行的切分（\r、\n）不在本模块，见 line_asm.h。
+ */
+#ifndef CLI_H
+#define CLI_H
+
+#include <stddef.h>
+
+/** 一行最多拆出的词数（含命令名本身），也是内部 argv 数组的长度：数组定长，上限必须有；
+ *  现有命令最多 3 个词，取 8 让手误多敲几个空格分隔的词时也能给出明确的「参数太多」提示 */
+#define CLI_MAX_ARGS 8
+
+/** cli_dispatch() 的返回值；处理函数自己返回 CLI_OK 或 CLI_ERR_HANDLER */
+typedef enum
+{
+    CLI_OK = 0,       /**< 命令执行成功 */
+    CLI_EMPTY,        /**< 空行或全是空白，什么也不做 */
+    CLI_ERR_UNKNOWN,  /**< 命令表里没有这个命令名 */
+    CLI_ERR_ARGC,     /**< 参数个数不在该命令允许的范围内，处理函数未被调用 */
+    CLI_ERR_TOO_MANY, /**< 拆出的参数超过 CLI_MAX_ARGS 个，处理函数未被调用 */
+    CLI_ERR_HANDLER,  /**< 处理函数自己报告失败（例如参数取值非法） */
+} cli_result_t;
+
+/**
+ * @brief 命令处理函数。
+ * @param argc 参数个数，含命令名，取值 1..CLI_MAX_ARGS
+ * @param argv 参数数组，argv[0] 是命令名；指向调用方传入的行缓冲区内部，只在本次调用内有效
+ * @return CLI_OK 或 CLI_ERR_HANDLER
+ */
+typedef cli_result_t (*cli_handler_t)(int argc, char *argv[]);
+
+/** 命令表的一项 */
+typedef struct
+{
+    const char *name;      /**< 命令名，精确匹配、区分大小写 */
+    int min_args;          /**< 命令名之后至少几个参数 */
+    int max_args;          /**< 命令名之后最多几个参数 */
+    cli_handler_t handler; /**< 处理函数，不能为 NULL */
+    const char *help;      /**< 一行说明，给 help 命令打印 */
+} cli_cmd_t;
+
+/**
+ * @brief 解析一行文字并执行对应命令。
+ *
+ * 用空格或 Tab 分隔参数，连续空白视为一个分隔，忽略行首和行尾的空白。
+ * 不支持引号和转义（本项目的命令都用不到）。
+ *
+ * @param table 命令表，n 项
+ * @param n     命令表项数
+ * @param line  以 '\0' 结尾的一行文字，不含换行符；**会被原地修改**（分隔符改写为 '\0'）
+ * @return 见 cli_result_t；匹配成功时返回处理函数的返回值
+ *
+ * 可重入（不使用全局状态）；不能在中断里调用（处理函数一般会打印日志）。
+ */
+cli_result_t cli_dispatch(const cli_cmd_t *table, size_t n, char *line);
+
+#endif /* CLI_H */
