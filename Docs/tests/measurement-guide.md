@@ -118,3 +118,16 @@
 按 [`../hardware/bom.md`](../hardware/bom.md) 逐项称重，然后称整车（含全部线缆）。
 
 整车重量：______ g（上限 1500 g）
+
+## T9 上电自检（固件 selftest v0）→ 确认主控、串口、SPI1、W25Q16、GT-24 都正常
+
+**步骤**
+1. 按 [`../../Code/Firmware/README.md`](../../Code/Firmware/README.md) §7 烧录自检固件 v0，拔掉 BOOT0 线后按复位。
+2. 用 `Code/Tools/serial_term.py COMx` 读启动日志，必要时再发一次 `selftest`。
+3. 观察 LED0 是否以 1 Hz 闪烁，LED1 是否熄灭。
+
+**判定**：日志里每一项都是 PASS，LED0 在闪，LED1 灭。判定标准见 README §8。
+
+| 日期 | 板子 | TIM2 10 ms (µs) | W25Q16 JEDEC ID | nRF CONFIG | nRF STATUS | TX_ADDR 读回 | TX_ADDR 恢复 | LED0 | 结论 |
+|---|---|---|---|---|---|---|---|---|---|
+| 2026-10-25 | STM32F407ZGT6 加强版 + GT-24（杜邦线接 SPI1） | 9999 | EF 40 15 | 0x08 | 0x0E | A5 5A C3 3C 96（一致） | E7 E7 E7 E7 E7 | 1 Hz 闪烁 | 全部 PASS |

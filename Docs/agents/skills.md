@@ -17,7 +17,7 @@
 | `estimation/motion_state` | 一段传感器序列 → 判定出的状态 |
 | `strategy/select` | 目标列表 + 对手状态 → 选中的批次，以及 Δt 判定 |
 | `protocol/*` | 字节流 → 解析出的帧（包括 CRC 错误、半帧、粘包的情况） |
-| `drivers/*` 中的帧解析函数 | HWT101、DTS6012M 的原始字节 → 读数 |
+| `devices/*` 中的帧解析函数 | HWT101、DTS6012M 的原始字节 → 读数 |
 | `Code/Vision/geometry` | 像素坐标 → 车体坐标 mm（Python） |
 
 **用法**

@@ -156,9 +156,10 @@ U = Σ 分值 × 成功率 ÷ (到达 + 拢取 + 运送 + 释放 用时) − 风
 | `strategy` | 50 Hz | 中 | 状态机、目标选择、路径规划 |
 | `telemetry` | 20–50 Hz | 低 | nRF 遥测，调试模式下接收指令 |
 | `logger` | 后台 | 最低 | SD 卡记录 |
+| `heartbeat` | 2 Hz | 最低（比 `cli` 高一级） | LED0 心跳闪烁、LED1 自检失败指示 |
 | `cli` | 事件驱动 | 最低 | USART1 命令行（台架调试） |
 
-分层：`bsp/`（外设封装）→ `drivers/`（每个器件一个模块）→ `estimation/` `control/` `strategy/` `safety/` → `app/`（任务）。纯逻辑模块（PID、EKF、状态机、目标选择）不依赖 HAL，可以在 PC 上做单元测试。详见 [`../../Code/Firmware/README.md`](../../Code/Firmware/README.md)。
+分层：`bsp/`（外设封装）→ `devices/`（每个器件一个模块）→ `estimation/` `control/` `strategy/` `safety/` → `app/`（任务）。纯逻辑模块（PID、EKF、状态机、目标选择）不依赖 HAL，可以在 PC 上做单元测试。详见 [`../../Code/Firmware/README.md`](../../Code/Firmware/README.md)。
 
 ## 11. 供电与引脚
 

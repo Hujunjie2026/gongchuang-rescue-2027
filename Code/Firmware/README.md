@@ -69,7 +69,7 @@ Code/Firmware/
 ├─ Core/ Drivers/ Middlewares/  # CubeMX 生成，只在 USER CODE 区块内修改
 ├─ app/                       # FreeRTOS 任务入口：ctrl / safety / est / sensors / vision_link / strategy / telemetry / logger / cli
 ├─ bsp/                       # 对 HAL 的薄封装：时间戳、串口 DMA+IDLE、I²C 总线恢复、PWM
-├─ drivers/                   # 每个器件一个模块：hwt101、dts6012m、bmi323、sen0628、gt24、at8236、ds3218、w25q16
+├─ devices/                   # 每个器件一个模块：hwt101、dts6012m、bmi323、sen0628、nrf24（GT-24）、at8236、ds3218、w25q16
 ├─ estimation/                # 里程计、EKF、运动状态判定器（纯 C，不依赖 HAL）
 ├─ control/                   # PID、轨迹规划（纯 C）
 ├─ strategy/                  # 状态机、目标选择、对手预测（纯 C）
@@ -80,16 +80,20 @@ Code/Firmware/
 
 规则：`estimation/ control/ strategy/ protocol/` 里的代码不能 `#include` 任何 HAL 头文件，这样才能在 PC 上测试。
 
+器件驱动目录叫 `devices/` 而不叫 `drivers/`：Windows 文件名不区分大小写，`drivers/` 会和 CubeMX 的 `Drivers/`（HAL、CMSIS）变成同一个文件夹。
+
 ## 3. 电脑端单元测试（配合 `tdd` 技能）
 
 - 测试框架：[Unity](https://github.com/ThrowTheSwitch/Unity)，把 `unity.c`/`unity.h`/`unity_internals.h` 放进 `tests/vendor/unity/`。
 - `tests/CMakeLists.txt` 是一个独立的主机工程，只编译 `estimation/ control/ strategy/ protocol/` 和驱动里的纯解析函数，不链接 HAL。
-- 运行方式：
+- 运行方式（在仓库根目录；需要主机 gcc，例如 MSYS2 ucrt64 的 gcc，以及 STM32Cube 扩展自带的 CMake 和 Ninja）：
   ```powershell
-  cmake -S Code/Firmware/tests -B build-tests
-  cmake --build build-tests
-  ctest --test-dir build-tests --output-on-failure
+  cmake -S Code/Firmware/tests -B Code/Firmware/build/tests -G Ninja -DCMAKE_C_COMPILER=gcc
+  cmake --build Code/Firmware/build/tests
+  ctest --test-dir Code/Firmware/build/tests --output-on-failure
   ```
+  构建目录放在 `Code/Firmware/build/` 下，已被 `.gitignore` 排除。
+- 目前已有的测试：`test_cli`（命令行参数拆分与命令匹配）、`test_line_asm`（串口字节流切行）。
 - 测哪些 seam 先和用户确认，见 `Docs/agents/skills.md` 第 1 节。
 
 ## 4. 任务与频率
@@ -134,5 +138,36 @@ Code/Firmware/
    - **STM32CubeProgrammer（官方，支持命令行，Claude Code 可以直接调用）**：
      `STM32_Programmer_CLI -c port=COM5 br=115200 -w build/Debug/Firmware.hex -v`（COM 号以设备管理器里显示的为准）
    - **FlyMcu**（厂家示例用的工具）：选中 hex 文件，下拉框选 **「不使用 RTS 和 DTR」**，波特率 115200（失败就调低），点「开始编程」。
-4. 烧完后**拔掉 BOOT0 的杜邦线**，再按一次复位，程序开始运行。
+4. 烧完后**拔掉 BOOT0 的杜邦线**（板上 BOOT0 有下拉，拔掉即为低电平），**拔线之后**再按一次复位，程序开始运行，LED0 以 1 Hz 闪烁。
+   - 复位后 LED0 不闪、串口也没有输出：多半是复位那一刻 BOOT0 还是高电平，芯片又进了 Bootloader（2026-10-25 实测踩过）。确认线已经完全断开，或者干脆把 BOOT0 接到 GND，再按复位。
 5. 用串口工具或 `Code/Tools` 里的脚本打开 COM 口查看输出。**打开前先把 DTR、RTS 设为无效**，否则会触发复位电路。
+
+## 8. 上电自检固件 v0（命令行）
+
+烧进板子后用来证明主控、串口、FreeRTOS、SPI1、W25Q16、GT-24 都正常。实测记录见 [`../../Docs/tests/measurement-guide.md`](../../Docs/tests/measurement-guide.md) T9。
+
+**上电流程**：打印一行启动信息（版本号、编译时间）→ 等 150 ms（大于 nRF24L01+ 上电复位时间 100 ms，数据手册 §5.7 Table 14）→ 自动执行一次 `selftest` → 进入命令行。
+
+**看板子**：LED0 以 1 Hz 闪烁表示固件在跑；LED1 常亮表示最近一次自检有失败项。
+
+**命令**（USART1，115200 8N1，`\r`、`\n`、`\r\n` 都算行结束，不回显；推荐用 `Code/Tools/serial_term.py`）：
+
+| 命令 | 作用 |
+|---|---|
+| `help` | 列出全部命令 |
+| `ver` | 版本号和编译时间 |
+| `uptime` | 上电以来的时间（由 TIM2 微秒时间戳计算，64 位，不回绕） |
+| `selftest` | 重新自检，逐项输出 PASS/FAIL 和读到的数值；同时把 LED 交还自动控制 |
+| `led <0\|1> <on\|off>` | 手动点亮/熄灭 LED；手动状态保持到下一次 `selftest` 或复位 |
+
+**自检项与判定标准**：
+
+| 项目 | 做法 | 通过条件 | 依据 |
+|---|---|---|---|
+| TIM2 1 MHz | 用 10 个系统节拍（10 ms）量 TIM2 走了多少 | 10000 ± 200 µs | 本文 §1.2 TIM2 Prescaler = 83 |
+| W25Q16 | 读 JEDEC ID（指令 0x9F） | EF 40 15（W25Q16）或 EF 30 15（W25X16，待核实） | 原理图丝印 W25Q16/W25X16；实测 T9 |
+| nRF24 CONFIG | 读寄存器 0x00 | 0x08 | nRF24L01+ 手册 Table 28 |
+| nRF24 STATUS | 读寄存器 0x07 | 0x0E | Table 28 |
+| nRF24 TX_ADDR | 写入 A5 5A C3 3C 96 再读回；然后写回默认值再读回 | 读回一致；恢复后为 E7 E7 E7 E7 E7 | Table 20、Table 28 |
+
+全程 CE 保持低电平，GT-24 不会发射（手册 Table 15）。
