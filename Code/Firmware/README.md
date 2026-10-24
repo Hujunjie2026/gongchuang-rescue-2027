@@ -28,16 +28,28 @@ Code/Firmware/
 ├─ strategy/                  # 状态机、目标选择、对手预测（纯 C）
 ├─ safety/                    # 安全反射、看门狗、比赛模式锁
 ├─ protocol/                  # MaixCAM2 和 nRF 的帧编解码（纯 C）
-└─ tests/                     # 纯逻辑模块的 PC 端单元测试（用主机 gcc 编译运行）
+└─ tests/                     # 纯逻辑模块的电脑端单元测试：Unity 框架 + 主机 gcc + CMake/ctest
 ```
 
 规则：`estimation/ control/ strategy/ protocol/` 里的代码不能 `#include` 任何 HAL 头文件，这样才能在 PC 上测试。
 
-## 3. 任务与频率
+## 3. 电脑端单元测试（配合 `tdd` 技能）
+
+- 测试框架：[Unity](https://github.com/ThrowTheSwitch/Unity)，把 `unity.c`/`unity.h`/`unity_internals.h` 放进 `tests/vendor/unity/`。
+- `tests/CMakeLists.txt` 是一个独立的主机工程，只编译 `estimation/ control/ strategy/ protocol/` 和驱动里的纯解析函数，不链接 HAL。
+- 运行方式：
+  ```powershell
+  cmake -S Code/Firmware/tests -B build-tests
+  cmake --build build-tests
+  ctest --test-dir build-tests --output-on-failure
+  ```
+- 测哪些 seam 先和用户确认，见 `Docs/agents/skills.md` 第 1 节。
+
+## 4. 任务与频率
 
 见 [`../../Docs/plan/system-design.md`](../../Docs/plan/system-design.md) 第 10 节。
 
-## 4. 命名
+## 5. 命名
 
 - 文件和函数统一用 `模块_动作`，例如 `hwt101_parse_frame()`、`ekf_predict()`。
 - 宏和常量全大写，例如 `DTS_FRAME_LEN`；类型名以 `_t` 结尾。

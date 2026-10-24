@@ -24,6 +24,8 @@
 | `Docs/protocols/` | 通信协议（MaixCAM2↔STM32、nRF 无线） |
 | `Docs/tests/` | 实测指导书与测试记录 |
 | `Docs/adr/` | 架构决策记录 |
+| `Docs/agents/` | AI 技能使用规范与技能所需配置 |
+| `Docs/research/` | 资料调研结果（按需创建） |
 | `Mechanical/` | 机械 CAD、STL、加工图 |
 | `CONTEXT.md` | 项目术语表（统一叫法） |
 

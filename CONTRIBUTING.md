@@ -97,6 +97,11 @@ git push -u origin feat/简短描述
 - 电脑 USB 口只能带主控板本身，**不要**用它给 MaixCAM2、舵机等供电。
 - COM 口的 DTR/RTS 接了一键下载电路。上位机程序打开串口前必须先把 DTR、RTS 设为无效（见 `Code/Tools/README.md`），否则打开串口的瞬间主控会复位。
 
-## 8. 文档放哪里
+## 8. 注释与 AI 技能
+
+- **注释规则**：共 11 条，写在 [`AGENTS.md`](AGENTS.md)「注释规则」一节。人写代码同样要遵守。要点：每个函数写清楚参数的单位和调用约束；每个逻辑块说明做什么、为什么；寄存器、协议、公式、安全逻辑要逐行注释；不留无注释的魔法数字；改代码同步改注释。
+- **AI 技能**：只用 `tdd`、`diagnosing-bugs`、`code-review`、`codebase-design`、`domain-modeling`、`research` 这 6 个，用法见 [`Docs/agents/skills.md`](Docs/agents/skills.md)。
+
+## 9. 文档放哪里
 
 见 [`README.md`](README.md) 的目录表。原则：代码进 `Code/`，文档进 `Docs/` 对应子目录，CAD 进 `Mechanical/`；硬件事实写明来源；重大决策写 ADR。
