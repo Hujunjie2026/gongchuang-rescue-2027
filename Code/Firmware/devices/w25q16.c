@@ -13,7 +13,7 @@
 #define W25Q16_MFR_WINBOND 0xEFu
 /** 存储器类型：W25Q 系列（实测 T9） */
 #define W25Q16_TYPE_W25Q 0x40u
-/** 存储器类型：W25X 系列（待核实：本板未焊 W25X16，也没有手册，见 w25q16.h） */
+/** 存储器类型：W25X 系列（出处：Linux 内核 spi-nor/winbond.c 的 w25x16 条目，见 w25q16.h） */
 #define W25Q16_TYPE_W25X 0x30u
 /** 容量代码 0x15 = 2^21 字节 = 16 Mbit（实测 T9） */
 #define W25Q16_CAP_16MBIT 0x15u

@@ -6,8 +6,9 @@
  *   - 接线：STM32_F4ZG_Pro核心板--原理图-1712M.pdf，SPI1（PB3/PB4/PB5）+ 片选 F_CS = PB14
  *     （Docs/hardware/pinmap.md §1）。原理图丝印写 W25Q16/W25X16，两种芯片都可能焊上。
  *   - 指令 0x9F 和 ID EF 40 15：实测，Docs/tests/measurement-guide.md T9（2026-10-25 本板读到 EF 40 15）。
- *   - ID EF 30 15（W25X16）：待核实——本地资料里没有 W25Q16/W25X16 的数据手册
- *     （Docs/datasheets/INDEX.md 未收录），本板也没焊 W25X16，补齐手册后请在此写明章节号。
+ *   - ID EF 30 15（W25X16）：Linux 内核 SPI-NOR 器件表 drivers/mtd/spi-nor/winbond.c 中
+ *     "w25x16" 条目 SNOR_ID(0xef, 0x30, 0x15)（https://codebrowser.dev/linux/linux/drivers/mtd/spi-nor/winbond.c.html）。
+ *     本板焊的是 W25Q16，这一项只是为了兼容换板；Winbond 原厂手册仍未收录，拿到后补章节号。
  */
 #ifndef W25Q16_H
 #define W25Q16_H
