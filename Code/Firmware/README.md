@@ -23,16 +23,18 @@
 | PB14 | GPIO_Output，`F_CS`（W25Q16 片选），初始 High，Speed = High |
 | PG6 | GPIO_Output，`NRF_CE`，初始 **Low** |
 | PG7 | GPIO_Output，`NRF_CSN`，初始 **High**，Speed = High |
-| PG8 | GPIO_EXTI8，`NRF_IRQ`，**下降沿触发**（External Interrupt Mode with Falling edge），Pull-up |
+| PG8 | GPIO_EXTI8，`NRF_IRQ`，GPIO mode 选 **External Interrupt Mode with Falling edge trigger detection**（默认是 Rising，**一定要改**），Pull-up |
 | Connectivity → USART1 | Mode = Asynchronous；115200、8 位、无校验、1 停止位；引脚保持 PA9/PA10。DMA Settings：Add **USART1_RX → DMA2 Stream 2，Mode = Circular**；Add **USART1_TX → DMA2 Stream 7，Normal**。NVIC：勾 USART1 global interrupt |
 | Connectivity → SPI1 | Mode = Full-Duplex Master，Hardware NSS = Disable。**引脚改到 PB3/PB4/PB5**：在芯片图上点 PB3 选 SPI1_SCK、PB4 选 SPI1_MISO、PB5 选 SPI1_MOSI（CubeMX 默认用 PA5/PA6/PA7，PA6/PA7 我们要留给编码器）。参数：8 Bits、MSB First、**Prescaler = 16（5.25 MBits/s）**、CPOL = Low、CPHA = 1 Edge |
 | Timers → TIM2 | Clock Source = Internal Clock；**Prescaler = 83**、Counter Period = **4294967295**（84 MHz ÷ 84 = 1 MHz，即 1 µs 计一次的 32 位时间戳） |
 | Middleware → FREERTOS | Interface = **CMSIS_V2**。Config parameters：TOTAL_HEAP_SIZE = **32768**。Advanced settings：USE_NEWLIB_REENTRANT = **Enabled**。默认任务先保留 |
-| System Core → NVIC | 勾选 USART1、DMA2 Stream2、DMA2 Stream7、EXTI line[9:5] 这几行的 **Uses FreeRTOS functions**，Preemption Priority 设为 **6**（必须 ≥ 5，否则在中断里调用 FreeRTOS 函数会出错） |
+| System Core → NVIC | 勾选 USART1、DMA2 Stream2、DMA2 Stream7、EXTI line[9:5] 这几行的 **Uses FreeRTOS functions**，Preemption Priority 设为 **5**（必须 ≥ 5，否则在中断里调用 FreeRTOS 函数会出错；CubeMX 会自动把 0 改成 5） |
 
 ### 1.3 Clock Configuration
 
-在 HCLK 框里直接输入 **168** 后回车，CubeMX 会自动求解。核对结果：PLL Source = HSE，/M = 8，×N = 336，/P = 2，/Q = 7；AHB /1，**APB1 /4（42 MHz）**，**APB2 /2（84 MHz）**。
+先把左侧 HSE 的 Input frequency 从默认的 25 改成 **8**（板载晶振 Y2 = 8 MHz），PLL Source Mux 选 HSE，System Clock Mux 选 PLLCLK，再在 HCLK 框里输入 **168** 回车，CubeMX 会自动求解（实际结果 /M = 4、×N = 168、/P = 2）。核对：**HCLK 168 MHz**，**APB1 /4（42 MHz，定时器 84 MHz）**，**APB2 /2（84 MHz，定时器 168 MHz）**。
+
+「48MHz clocks」和 /Q 在没启用 USB/SDIO/RNG 时是灰色的，不用管；以后配 SDIO 时把 **/Q 改成 7**（336 ÷ 7 = 48 MHz）。
 
 ### 1.4 Project Manager
 
@@ -121,3 +123,16 @@ Code/Firmware/
 | VTref（仅官方 ST-LINK 需要，只做电压检测） | 1（Vref = 3V3） |
 
 **不要接**山寨 ST-Link V2 的 3.3V 或 5V 输出脚，否则会和板子自身的电源互相倒灌（见 AGENTS.md 安全红线）。
+
+## 7. 没有 ST-Link 时：通过 COM 口（串口 Bootloader）烧录
+
+依据：板子资料《F407ZG 升级版串口下载问题.pdf》。CH340 驱动版本可能会误触发 DTR/RTS，导致自动下载电路工作不稳定，所以厂家建议**手动进入 Bootloader**：
+
+1. 用杜邦线把板子上的 **BOOT0（丝印 BT0 / B0）短接到 3.3V**。
+2. 按一下板子上的 **复位键**（或者重新上电），芯片就进入串口下载模式。
+3. 烧录工具二选一：
+   - **STM32CubeProgrammer（官方，支持命令行，Claude Code 可以直接调用）**：
+     `STM32_Programmer_CLI -c port=COM5 br=115200 -w build/Debug/Firmware.hex -v`（COM 号以设备管理器里显示的为准）
+   - **FlyMcu**（厂家示例用的工具）：选中 hex 文件，下拉框选 **「不使用 RTS 和 DTR」**，波特率 115200（失败就调低），点「开始编程」。
+4. 烧完后**拔掉 BOOT0 的杜邦线**，再按一次复位，程序开始运行。
+5. 用串口工具或 `Code/Tools` 里的脚本打开 COM 口查看输出。**打开前先把 DTR、RTS 设为无效**，否则会触发复位电路。
