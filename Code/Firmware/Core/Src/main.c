@@ -27,7 +27,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "time_us.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -97,7 +97,8 @@ int main(void)
   MX_SPI1_Init();
   MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
-
+  // 外设初始化完立刻启动 TIM2 微秒时间戳，让它从尽量接近上电的时刻开始计时（bsp/time_us.h）
+  time_init();
   /* USER CODE END 2 */
 
   /* Init scheduler */

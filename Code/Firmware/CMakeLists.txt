@@ -42,14 +42,39 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined library search paths
 )
 
+# 我方源码（按 README 第 2 节分层：app 任务 / bsp 对 HAL 的薄封装 / devices 器件驱动 / protocol 纯逻辑）
+set(FW_USER_SOURCES
+    app/app.c
+    app/cli_task.c
+    app/heartbeat.c
+    app/selftest.c
+    bsp/log.c
+    bsp/spi1.c
+    bsp/time_us.c
+    bsp/uart_cb.c
+    bsp/uart_rx.c
+    devices/nrf24.c
+    devices/w25q16.c
+    protocol/cli.c
+    protocol/line_asm.c
+)
+
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
+    ${FW_USER_SOURCES}
 )
+
+# 我方源码比 CubeMX 生成代码多开 -Wextra（未用参数、有无符号比较等），生成代码保持原样不受影响
+set_source_files_properties(${FW_USER_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wextra")
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined include paths
+    app
+    bsp
+    devices
+    protocol
 )
 
 # Add project symbols (macros)
@@ -65,4 +90,13 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
     stm32cubemx
 
     # Add user defined libraries
+)
+
+# 编译后额外生成 Firmware.hex（串口 Bootloader 烧录用，见 README 第 7 节）和 Firmware.bin，
+# 与 Firmware.elf 放在同一目录（build/Debug 或 build/Release）
+add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O ihex $<TARGET_FILE:${CMAKE_PROJECT_NAME}> ${CMAKE_PROJECT_NAME}.hex
+    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${CMAKE_PROJECT_NAME}> ${CMAKE_PROJECT_NAME}.bin
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+    COMMENT "Generating ${CMAKE_PROJECT_NAME}.hex and ${CMAKE_PROJECT_NAME}.bin"
 )

@@ -1,0 +1,52 @@
+/**
+ * @file app.c
+ * @brief 应用层启动入口的实现，接口说明见 app.h。
+ *
+ * 任务一览（FreeRTOS 堆 32 KB，见 FreeRTOSConfig.h configTOTAL_HEAP_SIZE；
+ * 优先级按 Docs/plan/system-design.md §10 的任务表）：
+ *   | 任务      | 优先级     | 栈   | 作用                          |
+ *   | heartbeat | Low1       | 1 KB | LED0 1 Hz 闪烁、LED1 自检状态 |
+ *   | cli       | Low        | 4 KB | 启动信息、自检、命令行          |
+ * cli 在表中为「最低」；heartbeat 只比它高一级：每次只运行几 µs，
+ * 自检或打印时 LED 节奏也不受 cli 影响，同时不会挡住以后加入的控制、估计等任务。
+ */
+#include "app.h"
+
+#include "cli_task.h"
+#include "cmsis_os.h"
+#include "heartbeat.h"
+#include "log.h"
+#include "main.h"
+#include "spi1.h"
+
+/** 心跳任务栈：只写 GPIO、不打印，256 个字（1 KB）绰绰有余 */
+#define HEARTBEAT_STACK_BYTES (256u * 4u)
+/** 命令行任务栈：log_printf 实测栈帧 288 字节（-fstack-usage）+ newlib vsnprintf 约 0.5–1 KB
+ *  + 调用链，给 1024 个字（4 KB）留足余量 */
+#define CLI_STACK_BYTES (1024u * 4u)
+
+static const osThreadAttr_t heartbeat_attr = {
+    .name = "heartbeat",
+    .stack_size = HEARTBEAT_STACK_BYTES,
+    .priority = osPriorityLow1,
+};
+
+static const osThreadAttr_t cli_attr = {
+    .name = "cli",
+    .stack_size = CLI_STACK_BYTES,
+    .priority = osPriorityLow,
+};
+
+void app_start(void)
+{
+    // 先建共享资源的锁，再建会用到它们的任务
+    log_init();
+    spi1_init();
+
+    // 任务创建失败只可能是堆不够，属于配置错误，直接停机
+    if (osThreadNew(heartbeat_task, NULL, &heartbeat_attr) == NULL ||
+        osThreadNew(cli_task, NULL, &cli_attr) == NULL)
+    {
+        Error_Handler();
+    }
+}
