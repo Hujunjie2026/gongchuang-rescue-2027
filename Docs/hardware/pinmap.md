@@ -1,7 +1,7 @@
 # 引脚与外设分配（STM32F407ZGT6，LQFP144）
 
 > **加锁文件**：修改前先在群里「锁 .ioc」，并与 `.ioc` 在同一提交内保持一致（见 `AGENTS.md`）。
-> 版本：v2（2026-10-25，DTS6012M 取代 VL53L1X）
+> 版本：v2.1（2026-10-25，DTS6012M 取代 VL53L1X；一键启动改用 KEY0）
 
 ## 0. 依据
 
@@ -23,7 +23,7 @@
 | PB14 | W25Q16 片选 F_CS |
 | PG6 / PG7 / PG8 | J8：NRF_CE / NRF_CS / NRF_IRQ |
 | PB8 / PB9 | KEY1 / KEY0（按键到 GND） |
-| PA0 | WK_UP 按键（跳线；用作 UART4 时**拔掉跳线帽**） |
+| PA0 | WK_UP 按键（原理图：按下接 **3V3**）；PA0 用作 UART4_TX 后，**不要按这个键** |
 | PF9 / PF10 | LED0 / LED1 |
 | PC8–PC12、PD2 | TF 卡 SDIO（D0–D3、CK、CMD） |
 | PB2 | BOOT1（10 kΩ 下拉） |
@@ -51,14 +51,14 @@ LCD（FSMC）、外扩 SRAM（未焊）、DCMI 摄像头接口不使用，其引
 | GT-24（nRF24L01P+PA+LNA） | SPI1 + EXTI8 | PB3 / PB5 / PB4，CE PG6，CSN PG7，IRQ PG8 | 3.3 V | **杜邦线按信号名接，禁止直插 J8** |
 | W25Q16 | SPI1 | 片选 PB14 | — | 存放标定数据和参数 |
 | TF 卡 | SDIO 4 位 | PC8–PC12、PD2 | — | 比赛全程记录 |
-| 一键启动按钮 | EXTI11 | PF11 | 3.3 V | 内部上拉，加 RC 消抖，按下接 GND |
-| 选边 / 模式 | GPIO 轮询 | KEY0 PB9 / KEY1 PB8 | — | 板载按键 |
+| **一键启动** | GPIO 轮询（≥1 kHz，软件消抖） | **KEY0 PB9** | 3.3 V | 板载按键，按下接 GND，开内部上拉；外壳需留按压孔（ADR-0008） |
+| 选边 / 模式 | GPIO 轮询 | KEY1 PB8 | 3.3 V | 板载按键 |
 | 电池电压 | ADC1_IN10 | PC0 | 模拟 | 接 D157B 的 ADC 输出（= VIN/11，12.6 V 时为 1.15 V） |
 | URB 5V 监测 | ADC1_IN11 | PC1 | 模拟 | 外接 2:1 分压 |
 | 状态灯 | GPIO | PF9 / PF10 | — | 板载 LED |
 | 32 位微秒时间戳 | TIM2 | — | — | 所有传感器数据统一时间基准 |
 | HAL 时基 | TIM6 | — | — | FreeRTOS 占用 SysTick |
-| 备用 | — | PE2–PE4、PF3–PF5、PF12–PF15、PG0–PG5、PG10–PG13、PG15、PD10/PD11/PD14/PD15 等 | — | VL53L1X 取消后空出 PE2–PE4、PF3–PF5 |
+| 备用 | — | PF11、PE2–PE4、PF3–PF5、PF12–PF15、PG0–PG5、PG10–PG13、PG15、PD10/PD11/PD14/PD15 等 | — | VL53L1X 取消后空出 PE2–PE4、PF3–PF5 |
 
 **串口已全部用完**：USART1/2/3/6、UART4 已分配；UART5 的引脚（PC12/PD2）被 SDIO 占用。以后如需新增串口设备，可以把 SD 卡改成 1 位模式，或者改用 USB Slave 口的虚拟串口。
 
