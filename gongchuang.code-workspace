@@ -1,0 +1,10 @@
+{
+  "folders": [
+    { "name": "仓库根目录（Claude Code / 文档）", "path": "." },
+    { "name": "固件（STM32 扩展编译调试）", "path": "Code/Firmware" }
+  ],
+  "settings": {
+    "files.encoding": "utf8",
+    "files.eol": "\n"
+  }
+}

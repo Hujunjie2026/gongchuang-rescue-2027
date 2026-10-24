@@ -20,7 +20,7 @@ AI 助手遵守的规则在 [`AGENTS.md`](AGENTS.md)，本文是同一套规则�
    git config --global core.autocrlf false
    git config --global core.quotepath false   # 中文文件名正常显示
    ```
-4. VS Code 打开仓库根目录，按提示安装推荐扩展（`.vscode/extensions.json`）：STM32Cube for VS Code、CMake Tools、Cortex-Debug、Python、EditorConfig、clang-format、Claude Code。
+4. VS Code → File → Open Workspace from File → 选仓库根目录的 `gongchuang.code-workspace`，按提示安装推荐扩展（`.vscode/extensions.json`）：STM32Cube for VS Code、CMake Tools、Cortex-Debug、Python、EditorConfig、clang-format、Claude Code。
 5. 元器件资料**不在仓库里**。每人本地保留一份 `元器件资料` 文件夹（与队长 `D:\项目\工创赛\元器件资料` 内容相同），索引见 [`Docs/datasheets/INDEX.md`](Docs/datasheets/INDEX.md)。
 
 ## 2. 每天的工作流：先拉 → 干活 → 再拉再推

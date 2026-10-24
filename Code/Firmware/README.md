@@ -4,20 +4,65 @@
 
 ## 1. 建工程（只做一次，由持有 .ioc 锁的人来做）
 
+> 原则：**分批配置**。第一批只配"现在已经接上的硬件"（板载 LED/按键、COM 口、SPI1 上的 GT-24 和 W25Q16），先跑通再说；其余外设等对应硬件接好后，按 [`pinmap.md`](../../Docs/hardware/pinmap.md) 一批一批加，每批都要先锁 .ioc。
+> CubeMX 用 6.x 版（F4 系列用 6.x，不用 CubeMX2）。
+
+### 1.1 新建
+
 1. 在群里发「锁 .ioc」。
-2. 打开 CubeMX，选芯片 STM32F407ZGTx。工程名用 `rescue_fw`，保存在本目录，生成的 `.ioc` 路径为 `Code/Firmware/rescue_fw.ioc`。
-3. 时钟：HSE 8 MHz，SYSCLK 168 MHz，APB1 42 MHz，APB2 84 MHz。
-4. SYS → Debug 选 **Serial Wire**；Timebase Source 选 **TIM6**（SysTick 留给 FreeRTOS）。
-5. 按 [`../../Docs/hardware/pinmap.md`](../../Docs/hardware/pinmap.md) 逐项配置外设、引脚和 DMA。编码器所在引脚不要配置成模拟模式。
-6. Middleware → FREERTOS → CMSIS_V2。
-7. Project Manager → Toolchain 选 **CMake**；勾选"为每个外设生成独立的 .c/.h 文件"。
-8. 生成代码，确认能编译通过后提交（`chore: 初始化 CubeMX 工程`），然后在群里发「解锁 .ioc」。
+2. CubeMX → File → New Project → MCU/MPU Selector 里搜 `STM32F407ZG`，选 **STM32F407ZGTx** → Start Project。
+
+### 1.2 Pinout & Configuration（第一批）
+
+| 位置 | 设置 |
+|---|---|
+| System Core → RCC | High Speed Clock (HSE) = **Crystal/Ceramic Resonator**；LSE 先不开 |
+| System Core → SYS | Debug = **Serial Wire**；Timebase Source = **TIM6** |
+| PF9 / PF10 | GPIO_Output，User Label 填 `LED0` / `LED1`，**GPIO output level = High**（原理图：LED 阳极接 3V3，输出低电平才亮，所以初始高电平 = 灭） |
+| PB9 / PB8 | GPIO_Input，User Label 填 `KEY0` / `KEY1`，**Pull-up**（按键按下接 GND） |
+| PB14 | GPIO_Output，`F_CS`（W25Q16 片选），初始 High，Speed = High |
+| PG6 | GPIO_Output，`NRF_CE`，初始 **Low** |
+| PG7 | GPIO_Output，`NRF_CSN`，初始 **High**，Speed = High |
+| PG8 | GPIO_EXTI8，`NRF_IRQ`，**下降沿触发**（External Interrupt Mode with Falling edge），Pull-up |
+| Connectivity → USART1 | Mode = Asynchronous；115200、8 位、无校验、1 停止位；引脚保持 PA9/PA10。DMA Settings：Add **USART1_RX → DMA2 Stream 2，Mode = Circular**；Add **USART1_TX → DMA2 Stream 7，Normal**。NVIC：勾 USART1 global interrupt |
+| Connectivity → SPI1 | Mode = Full-Duplex Master，Hardware NSS = Disable。**引脚改到 PB3/PB4/PB5**：在芯片图上点 PB3 选 SPI1_SCK、PB4 选 SPI1_MISO、PB5 选 SPI1_MOSI（CubeMX 默认用 PA5/PA6/PA7，PA6/PA7 我们要留给编码器）。参数：8 Bits、MSB First、**Prescaler = 16（5.25 MBits/s）**、CPOL = Low、CPHA = 1 Edge |
+| Timers → TIM2 | Clock Source = Internal Clock；**Prescaler = 83**、Counter Period = **4294967295**（84 MHz ÷ 84 = 1 MHz，即 1 µs 计一次的 32 位时间戳） |
+| Middleware → FREERTOS | Interface = **CMSIS_V2**。Config parameters：TOTAL_HEAP_SIZE = **32768**。Advanced settings：USE_NEWLIB_REENTRANT = **Enabled**。默认任务先保留 |
+| System Core → NVIC | 勾选 USART1、DMA2 Stream2、DMA2 Stream7、EXTI line[9:5] 这几行的 **Uses FreeRTOS functions**，Preemption Priority 设为 **6**（必须 ≥ 5，否则在中断里调用 FreeRTOS 函数会出错） |
+
+### 1.3 Clock Configuration
+
+在 HCLK 框里直接输入 **168** 后回车，CubeMX 会自动求解。核对结果：PLL Source = HSE，/M = 8，×N = 336，/P = 2，/Q = 7；AHB /1，**APB1 /4（42 MHz）**，**APB2 /2（84 MHz）**。
+
+### 1.4 Project Manager
+
+| 位置 | 设置 |
+|---|---|
+| Project → Project Name | **`Firmware`** |
+| Project → Project Location | **`D:\Projects\gongchuang-rescue-2027\Code`**（这样生成的工程正好就是本目录，`.ioc` 是 `Code/Firmware/Firmware.ioc`） |
+| Project → Toolchain / IDE | **CMake** |
+| Project → Linker Settings | Minimum Stack Size = 0x800（其余默认） |
+| Code Generator | ✓ Copy only the necessary library files；✓ Generate peripheral initialization as a pair of '.c/.h' files per peripheral；✓ Keep User Code when re-generating；✓ Delete previously generated files when not re-generated |
+
+点 **GENERATE CODE**。
+
+### 1.5 第一次编译与提交
+
+1. 按第 6 节在 VS Code 里编译通过。
+2. 提交 `.ioc` 和生成的全部文件（`Core/`、`Drivers/`、`Middlewares/`、`cmake/`、`CMakeLists.txt`、`CMakePresets.json`、启动文件、`.ld`），`build/` 已被忽略：
+   ```powershell
+   git add Code/Firmware
+   git commit -m "chore: 初始化 CubeMX 工程（第一批外设）"
+   git pull --rebase
+   git push
+   ```
+3. 在群里发「解锁 .ioc」。
 
 ## 2. 目录约定（生成工程后）
 
 ```
 Code/Firmware/
-├─ rescue_fw.ioc              # 加锁文件
+├─ Firmware.ioc               # 加锁文件
 ├─ CMakeLists.txt             # CubeMX 生成；我方源码在 USER 区块里加入
 ├─ Core/ Drivers/ Middlewares/  # CubeMX 生成，只在 USER CODE 区块内修改
 ├─ app/                       # FreeRTOS 任务入口：ctrl / safety / est / sensors / vision_link / strategy / telemetry / logger / cli
@@ -54,3 +99,25 @@ Code/Firmware/
 - 文件和函数统一用 `模块_动作`，例如 `hwt101_parse_frame()`、`ekf_predict()`。
 - 宏和常量全大写，例如 `DTS_FRAME_LEN`；类型名以 `_t` 结尾。
 - 物理量在变量名里带单位后缀：`dist_mm`、`yaw_cdeg`（0.01°）、`t_us`。
+
+## 6. VS Code 里编译、烧录、调试
+
+**扩展**：STM32CubeIDE for Visual Studio Code（ID `stmicroelectronics.stm32-vscode-extension`，旧名 STM32 VS Code Extension）。3.x 版不用另外装 STM32CubeCLT，扩展自带的 Bundle Manager 会自动下载 GCC、CMake、Ninja、ST-Link GDB Server。
+
+1. VS Code → File → Open Workspace from File → 打开仓库根目录的 **`gongchuang.code-workspace`**（同时打开"仓库根目录"和"Code/Firmware"两个文件夹，前者给 Claude Code 用，后者给 STM32 扩展用）。
+2. 右下角弹出"是否将检测到的 CMake 工程配置为 STM32Cube 工程"→ 点 **Yes**。如果没弹出，就在 STM32Cube 侧栏的 Key Actions 里点 **Setup STM32Cube project(s)**。
+3. Project Setup 页 Board/Device 填 **STM32F407ZGTx** → Configure。第一次会自动下载工具链，稍等。
+4. 选 **Debug** 预设 → 点左下角 **Build**。
+5. 烧录 / 调试：左侧"运行和调试" → 选 **STM32Cube: STM32 Launch STLink GDB Server** → F5。想把调试配置给全队共用，就生成 `launch.json` 后提交 `Code/Firmware/.vscode/launch.json`。
+
+**ST-Link 接线**（核心板 J1，20 针 JTAG 口，原理图已核对）：
+
+| ST-Link | J1 引脚 |
+|---|---|
+| SWDIO | 7（TMS/PA13） |
+| SWCLK | 9（TCK/PA14） |
+| GND | 4（偶数针都是 GND） |
+| NRST | 15（nSRST） |
+| VTref（仅官方 ST-LINK 需要，只做电压检测） | 1（Vref = 3V3） |
+
+**不要接**山寨 ST-Link V2 的 3.3V 或 5V 输出脚，否则会和板子自身的电源互相倒灌（见 AGENTS.md 安全红线）。
