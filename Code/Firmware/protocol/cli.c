@@ -71,3 +71,44 @@ cli_result_t cli_dispatch(const cli_cmd_t *table, size_t n, char *line)
     }
     return CLI_ERR_UNKNOWN;
 }
+
+bool cli_parse_i32(const char *s, int32_t min, int32_t max, int32_t *out)
+{
+    // 自己逐字符解析而不用 strtol：strtol 会跳过前导空白、遇到非法字符静默停下，
+    // 还要配合 errno 判断溢出，用来做输入校验容易漏判
+    bool neg = false;
+    if (*s == '+' || *s == '-')
+    {
+        neg = (*s == '-');
+        s++;
+    }
+    // 符号后面至少要有一位数字，"" "-" "+" 都不合法
+    if (*s == '\0')
+    {
+        return false;
+    }
+
+    // 用 64 位累加绝对值：超过 int32 能表示的最大绝对值 2^31 就立刻拒绝，所以永远不会溢出
+    int64_t mag = 0;
+    for (; *s != '\0'; s++)
+    {
+        if (*s < '0' || *s > '9')
+        {
+            return false;
+        }
+        mag = mag * 10 + (*s - '0');
+        if (mag > 2147483648LL)
+        {
+            return false;
+        }
+    }
+
+    // 范围检查也在 64 位下做，−2^31 和超出 int32 的正数都能正确判定
+    int64_t v = neg ? -mag : mag;
+    if (v < min || v > max)
+    {
+        return false;
+    }
+    *out = (int32_t)v;
+    return true;
+}

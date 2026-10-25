@@ -10,12 +10,16 @@
 #include <inttypes.h>
 #include <string.h>
 
+#include "battery.h"
 #include "cli.h"
 #include "cmsis_os.h"
+#include "encoder.h"
+#include "encoder_calc.h"
 #include "fw_version.h"
 #include "heartbeat.h"
 #include "line_asm.h"
 #include "log.h"
+#include "motor.h"
 #include "nrf24.h"
 #include "selftest.h"
 #include "time_us.h"
@@ -38,19 +42,45 @@
 #define S_PER_HOUR 3600u
 #define S_PER_DAY 86400u
 
+/** 台架 motor 命令允许的最大占空比，单位 ‰（用户需求默认 ±300）。电机还没装车、只是固定或悬空，
+ *  限在 30%：空载约 0.3 × 336 ≈ 100 rpm，敲错数字也不至于让电机甩脱夹具 */
+#define CLI_MOTOR_DUTY_MAX_PERMILLE 300
+/** motor 命令单次最长运行时间，单位 ms（用户需求）；到时由 TIM6 时基中断停车，见 devices/motor.h */
+#define CLI_MOTOR_MS_MAX 3000
+/** enc 命令测转速的时间窗，单位 ms（用户需求「最近 100 ms 的转速」） */
+#define CLI_ENC_WINDOW_MS 100
+/** 1 V = 1000 mV，bat 换算用 */
+#define MV_PER_V 1000u
+
+/** 把宏的值变成字符串字面量，让 help 文字里的上限和上面的宏始终一致（两层展开才能拿到宏的值） */
+#define CLI_STR_(x) #x
+#define CLI_STR(x) CLI_STR_(x)
+
 static cli_result_t cmd_help(int argc, char *argv[]);
 static cli_result_t cmd_ver(int argc, char *argv[]);
 static cli_result_t cmd_uptime(int argc, char *argv[]);
 static cli_result_t cmd_selftest(int argc, char *argv[]);
 static cli_result_t cmd_led(int argc, char *argv[]);
+static cli_result_t cmd_motor(int argc, char *argv[]);
+static cli_result_t cmd_stop(int argc, char *argv[]);
+static cli_result_t cmd_enc(int argc, char *argv[]);
+static cli_result_t cmd_bat(int argc, char *argv[]);
 
-/** 命令表（README §8）；min_args/max_args 不含命令名本身，参数个数由 cli_dispatch 先行检查 */
+/** 命令表（README §8）；min_args/max_args 不含命令名本身，参数个数由 cli_dispatch 先行检查。
+ *  motor / stop / enc / bat 只供台架调试（README §8、Docs/tests/measurement-guide.md T10） */
 static const cli_cmd_t commands[] = {
     {"help", 0, 0, cmd_help, "list commands"},
     {"ver", 0, 0, cmd_ver, "firmware version and build time"},
     {"uptime", 0, 0, cmd_uptime, "time since power-up (from TIM2 us timestamp)"},
     {"selftest", 0, 0, cmd_selftest, "run hardware self-test; also returns LEDs to auto mode"},
     {"led", 2, 2, cmd_led, "led <0|1> <on|off>  (manual until next selftest or reset)"},
+    {"motor", 3, 3, cmd_motor,
+     "motor <a|b> <duty> <ms>  duty -" CLI_STR(CLI_MOTOR_DUTY_MAX_PERMILLE)
+     ".." CLI_STR(CLI_MOTOR_DUTY_MAX_PERMILLE) " permille, ms 1.." CLI_STR(CLI_MOTOR_MS_MAX)
+     ", then auto stop"},
+    {"stop", 0, 0, cmd_stop, "stop both motors now (coast)"},
+    {"enc", 0, 0, cmd_enc, "encoder total counts since power-up and rpm over " CLI_STR(CLI_ENC_WINDOW_MS) " ms"},
+    {"bat", 0, 0, cmd_bat, "battery voltage (D157B divider VIN/11 on PC0)"},
 };
 static const size_t command_count = sizeof commands / sizeof commands[0];
 
@@ -153,6 +183,158 @@ static cli_result_t cmd_led(int argc, char *argv[])
 }
 
 /**
+ * @brief motor <a|b> <duty> <ms>：让一个电机按给定占空比转 ms 毫秒，到时自动滑行停车（台架调试用）。
+ * @param argc 固定为 4（cli_dispatch 已检查）
+ * @param argv argv[1] 电机 "a" 或 "b"；argv[2] 占空比，单位 ‰，±CLI_MOTOR_DUTY_MAX_PERMILLE 以内；
+ *             argv[3] 时长，单位 ms，1..CLI_MOTOR_MS_MAX
+ * @return 参数合法返回 CLI_OK（命令立即返回，电机在后台转），否则打印用法并返回 CLI_ERR_HANDLER
+ *
+ * 在命令行任务里由 cli_dispatch 调用，不能在中断里调用；耗时 < 1 ms（不等电机转完）。
+ *
+ * 到时停车由 TIM6 时基中断完成（devices/motor.h motor_set_timed），本任务卡死也照样停。
+ * 超范围的数值直接拒绝、不钳位：敲错的数字不应该被猜测执行。
+ */
+static cli_result_t cmd_motor(int argc, char *argv[])
+{
+    (void)argc;
+    motor_id_t id;
+    int32_t duty;
+    int32_t ms;
+
+    // 电机编号只接受小写 a / b，与 led 命令一样不接受含糊的写法
+    bool id_ok = true;
+    if (strcmp(argv[1], "a") == 0)
+    {
+        id = MOTOR_A;
+    }
+    else if (strcmp(argv[1], "b") == 0)
+    {
+        id = MOTOR_B;
+    }
+    else
+    {
+        id_ok = false;
+    }
+    // 占空比和时长都要整串是十进制整数并落在台架上限以内（protocol/cli.h cli_parse_i32）
+    if (!id_ok ||
+        !cli_parse_i32(argv[2], -CLI_MOTOR_DUTY_MAX_PERMILLE, CLI_MOTOR_DUTY_MAX_PERMILLE, &duty) ||
+        !cli_parse_i32(argv[3], 1, CLI_MOTOR_MS_MAX, &ms))
+    {
+        log_printf("usage: motor <a|b> <duty %d..%d permille> <ms 1..%d>\r\n",
+                   -CLI_MOTOR_DUTY_MAX_PERMILLE, CLI_MOTOR_DUTY_MAX_PERMILLE, CLI_MOTOR_MS_MAX);
+        return CLI_ERR_HANDLER;
+    }
+
+    motor_set_timed(id, duty, (uint32_t)ms);
+    log_printf("motor %s duty %" PRId32 " permille for %" PRId32 " ms\r\n", argv[1], duty, ms);
+    return CLI_OK;
+}
+
+/**
+ * @brief stop：两路电机立即滑行，并取消 motor 命令的定时。
+ * @param argc 未用
+ * @param argv 未用
+ * @return CLI_OK
+ *
+ * 在命令行任务里由 cli_dispatch 调用，不能在中断里调用；新占空比在下一个 PWM 周期（≤ 100 µs）生效。
+ */
+static cli_result_t cmd_stop(int argc, char *argv[])
+{
+    (void)argc;
+    (void)argv;
+    motor_stop_all();
+    log_printf("motors stopped (coast)\r\n");
+    return CLI_OK;
+}
+
+/**
+ * @brief 打印一个 0.1 rpm 单位的有符号转速，例如 −605 打印成 "-60.5"。
+ * @param rpm_x10 转速 × 10，单位 0.1 rpm
+ * @return 无；只在命令行任务里调用
+ *
+ * 不能直接用 rpm_x10 / 10 和 % 10：−5 会打印成 "0.-5"，所以先取符号再按绝对值拆整数和小数位。
+ */
+static void print_rpm_x10(int32_t rpm_x10)
+{
+    // 用无符号取负，INT32_MIN 取绝对值也不会溢出
+    uint32_t mag = (rpm_x10 < 0) ? 0u - (uint32_t)rpm_x10 : (uint32_t)rpm_x10;
+    log_printf("%s%" PRIu32 ".%" PRIu32 " rpm", (rpm_x10 < 0) ? "-" : "", mag / 10u, mag % 10u);
+}
+
+/**
+ * @brief enc：打印两路编码器上电以来的累计计数，以及最近 CLI_ENC_WINDOW_MS（100 ms）的输出轴转速。
+ * @param argc 未用
+ * @param argv 未用
+ * @return CLI_OK
+ *
+ * 做法：先把两路增量读一次（清掉上次以来的积累），记下 TIM2 时间；等一个时间窗再读一次，
+ * 第二次的增量除以实测时间窗就是转速（每输出轴转 500 线 × 4 倍频 × 32 = 64000 计数，devices/encoder_calc.h）。
+ * 两次增量都累加进累计计数，所以累计值覆盖上电以来的全部转动。
+ * 在命令行任务里由 cli_dispatch 调用，不能在中断里调用；阻塞本任务一个时间窗（约 100 ms）。
+ */
+static cli_result_t cmd_enc(int argc, char *argv[])
+{
+    (void)argc;
+    (void)argv;
+    // 累计计数只在本函数里更新；encoder_read_delta 每个电机只允许一个使用者，目前就是这里
+    static int32_t total[MOTOR_COUNT];
+    static const char *const names[MOTOR_COUNT] = {"A", "B"};
+    int32_t first[MOTOR_COUNT];
+    int32_t window[MOTOR_COUNT];
+
+    // 第 1 次读：拿到上次 enc 以来（包括期间 motor 命令转过）的全部增量，同时作为时间窗起点
+    for (unsigned i = 0; i < MOTOR_COUNT; i++)
+    {
+        first[i] = encoder_read_delta((motor_id_t)i);
+    }
+    uint32_t t0_us = time_us();
+
+    // 等一个时间窗；osDelay 的实际长度有 ±1 个节拍的误差，所以下面用 TIM2 实测的时间窗算转速
+    osDelay(CLI_ENC_WINDOW_MS);
+
+    // 第 2 次读：这个时间窗内的增量
+    for (unsigned i = 0; i < MOTOR_COUNT; i++)
+    {
+        window[i] = encoder_read_delta((motor_id_t)i);
+    }
+    uint32_t window_us = time_us() - t0_us; // 无符号相减，跨 TIM2 回绕也正确
+
+    // 逐路累加并打印；累计值用无符号加法，长时间运行回绕也不触发有符号溢出
+    for (unsigned i = 0; i < MOTOR_COUNT; i++)
+    {
+        total[i] = (int32_t)((uint32_t)total[i] + (uint32_t)first[i] + (uint32_t)window[i]);
+        log_printf("%s: total %" PRId32 " counts, ", names[i], total[i]);
+        print_rpm_x10(encoder_calc_rpm_x10(window[i], window_us));
+        log_printf(" (%" PRId32 " counts in %" PRIu32 " us)\r\n", window[i], window_us);
+    }
+    return CLI_OK;
+}
+
+/**
+ * @brief bat：测一次电池电压并打印（同时打印 ADC 原始值，方便和万用表对照标定）。
+ * @param argc 未用
+ * @param argv 未用
+ * @return 成功返回 CLI_OK；ADC 出错返回 CLI_ERR_HANDLER
+ *
+ * 在命令行任务里由 cli_dispatch 调用，不能在中断里调用；阻塞约 0.2 ms（devices/battery.h）。
+ */
+static cli_result_t cmd_bat(int argc, char *argv[])
+{
+    (void)argc;
+    (void)argv;
+    battery_reading_t r;
+    if (!battery_read(&r))
+    {
+        log_printf("battery: ADC read failed\r\n");
+        return CLI_ERR_HANDLER;
+    }
+    // mV 拆成「伏 + 两位小数」打印：newlib-nano 默认不支持 %f
+    log_printf("battery %" PRIu32 ".%02" PRIu32 " V (adc %" PRIu32 ")\r\n", r.mv / MV_PER_V,
+               (r.mv % MV_PER_V) / 10u, r.adc_raw);
+    return CLI_OK;
+}
+
+/**
  * @brief 行组装器的回调：执行一行命令，并对解析错误给出提示。
  * @param line 一行命令（会被 cli_dispatch 原地修改）
  * @param ctx  未用（line_asm 的通用回调参数）
@@ -162,6 +344,10 @@ static cli_result_t cmd_led(int argc, char *argv[])
 static void on_line(char *line, void *ctx)
 {
     (void)ctx;
+    // 安全红线（AGENTS.md）：比赛模式（一键启动后）固件必须拒绝一切人工控制指令，只允许遥测输出——赛题禁止遥控。
+    // 目前固件还没有比赛模式，只有调试模式，所以这里全部放行。
+    // TODO(胡珺杰): 比赛模式实现后，在分发之前拦截：motor、stop、led 等控制类命令一律拒绝执行并提示，
+    //   只放行 help、ver、uptime、enc、bat 这类只读命令；拦截逻辑写成纯函数并加电脑端测试
     cli_result_t res = cli_dispatch(commands, command_count, line);
 
     // 只有解析层面的错误在这里提示；处理函数自己失败时已经打印过原因

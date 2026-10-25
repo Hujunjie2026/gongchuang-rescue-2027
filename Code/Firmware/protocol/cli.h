@@ -11,7 +11,9 @@
 #ifndef CLI_H
 #define CLI_H
 
+#include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /** 一行最多拆出的词数（含命令名本身），也是内部 argv 数组的长度：数组定长，上限必须有；
  *  现有命令最多 3 个词，取 8 让手误多敲几个空格分隔的词时也能给出明确的「参数太多」提示 */
@@ -60,5 +62,21 @@ typedef struct
  * 可重入（不使用全局状态）；不能在中断里调用（处理函数一般会打印日志）。
  */
 cli_result_t cli_dispatch(const cli_cmd_t *table, size_t n, char *line);
+
+/**
+ * @brief 把一个参数解析成十进制整数，并检查取值范围（处理函数里解析数值参数用）。
+ *
+ * 整个字符串必须是一个十进制整数：可带一个前导 '+' 或 '-'，不允许空串、空白、小数点、
+ * 十六进制前缀和尾随字符。拒绝而不是钳位，因为手误敲错的数值（例如电机占空比）不应该被猜测执行。
+ *
+ * @param s   以 '\0' 结尾的参数字符串（通常是 argv[i]），不能为 NULL
+ * @param min 允许的最小值（含）
+ * @param max 允许的最大值（含），≥ min
+ * @param out 解析成功时写入结果；失败时不修改
+ * @return 格式合法且 min ≤ 值 ≤ max 返回 true，否则返回 false（包括超出 int32 范围）
+ *
+ * 可重入（不使用全局状态），可在任意任务里调用。
+ */
+bool cli_parse_i32(const char *s, int32_t min, int32_t max, int32_t *out);
 
 #endif /* CLI_H */

@@ -197,6 +197,70 @@ static void test_handler_result_is_returned(void)
     TEST_ASSERT_EQUAL_INT(1, spy_led.calls);
 }
 
+/*
+ * cli_parse_i32()（seam E，2026-10-25 与用户确认）：数值参数解析。
+ * 例子取台架命令 motor <a|b> <duty> <ms> 的范围：duty −300..300、ms 1..3000。
+ */
+
+/** @brief 范围内的正数、负数、带 '+' 号的数都能解析出来。 */
+static void test_parse_i32_accepts_in_range_numbers(void)
+{
+    int32_t v = 0;
+
+    TEST_ASSERT_TRUE(cli_parse_i32("200", -300, 300, &v));
+    TEST_ASSERT_EQUAL_INT32(200, v);
+    TEST_ASSERT_TRUE(cli_parse_i32("-200", -300, 300, &v));
+    TEST_ASSERT_EQUAL_INT32(-200, v);
+    TEST_ASSERT_TRUE(cli_parse_i32("+5", -300, 300, &v));
+    TEST_ASSERT_EQUAL_INT32(5, v);
+}
+
+/** @brief 范围边界含端点：300 和 −300 可以，301 和 −301 拒绝；拒绝时不改写输出。 */
+static void test_parse_i32_checks_range_inclusive(void)
+{
+    int32_t v = 0;
+
+    TEST_ASSERT_TRUE(cli_parse_i32("300", -300, 300, &v));
+    TEST_ASSERT_EQUAL_INT32(300, v);
+    TEST_ASSERT_TRUE(cli_parse_i32("-300", -300, 300, &v));
+    TEST_ASSERT_EQUAL_INT32(-300, v);
+
+    v = 42;
+    TEST_ASSERT_FALSE(cli_parse_i32("301", -300, 300, &v));
+    TEST_ASSERT_FALSE(cli_parse_i32("-301", -300, 300, &v));
+    TEST_ASSERT_FALSE(cli_parse_i32("0", 1, 3000, &v));
+    TEST_ASSERT_EQUAL_INT32(42, v);
+}
+
+/** @brief 格式不对的一律拒绝：空串、只有符号、尾随字符、小数、十六进制、内部空白。 */
+static void test_parse_i32_rejects_malformed(void)
+{
+    int32_t v = 0;
+
+    TEST_ASSERT_FALSE(cli_parse_i32("", -300, 300, &v));
+    TEST_ASSERT_FALSE(cli_parse_i32("-", -300, 300, &v));
+    TEST_ASSERT_FALSE(cli_parse_i32("+", -300, 300, &v));
+    TEST_ASSERT_FALSE(cli_parse_i32("20x", -300, 300, &v));
+    TEST_ASSERT_FALSE(cli_parse_i32("1.5", -300, 300, &v));
+    TEST_ASSERT_FALSE(cli_parse_i32("0x10", -300, 300, &v));
+    TEST_ASSERT_FALSE(cli_parse_i32(" 5", -300, 300, &v));
+    TEST_ASSERT_FALSE(cli_parse_i32("--5", -300, 300, &v));
+}
+
+/** @brief 超出 int32 的数字拒绝而不是回绕；int32 两端的值本身能解析。 */
+static void test_parse_i32_rejects_overflow(void)
+{
+    int32_t v = 0;
+
+    TEST_ASSERT_FALSE(cli_parse_i32("2147483648", INT32_MIN, INT32_MAX, &v));
+    TEST_ASSERT_FALSE(cli_parse_i32("-2147483649", INT32_MIN, INT32_MAX, &v));
+    TEST_ASSERT_FALSE(cli_parse_i32("99999999999999999999", INT32_MIN, INT32_MAX, &v));
+    TEST_ASSERT_TRUE(cli_parse_i32("2147483647", INT32_MIN, INT32_MAX, &v));
+    TEST_ASSERT_EQUAL_INT32(INT32_MAX, v);
+    TEST_ASSERT_TRUE(cli_parse_i32("-2147483648", INT32_MIN, INT32_MAX, &v));
+    TEST_ASSERT_EQUAL_INT32(INT32_MIN, v);
+}
+
 /**
  * @brief 测试入口：依次运行本文件的全部测试。
  * @return 失败的测试个数，0 表示全部通过（ctest 据此判定）
@@ -212,5 +276,9 @@ int main(void)
     RUN_TEST(test_wrong_arg_count_is_rejected);
     RUN_TEST(test_more_than_max_args_is_rejected);
     RUN_TEST(test_handler_result_is_returned);
+    RUN_TEST(test_parse_i32_accepts_in_range_numbers);
+    RUN_TEST(test_parse_i32_checks_range_inclusive);
+    RUN_TEST(test_parse_i32_rejects_malformed);
+    RUN_TEST(test_parse_i32_rejects_overflow);
     return UNITY_END();
 }
