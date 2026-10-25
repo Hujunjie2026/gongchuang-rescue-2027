@@ -37,3 +37,6 @@ fw_add_test(test_encoder_calc test_encoder_calc.c ${FW_DIR}/devices/encoder_calc
 fw_add_test(test_battery_calc test_battery_calc.c ${FW_DIR}/devices/battery_calc.c)
 fw_add_test(test_crc16 test_crc16.c vec_util.c ${FW_DIR}/protocol/crc16.c)
 fw_add_test(test_loop_pkt test_loop_pkt.c vec_util.c ${FW_DIR}/protocol/loop_pkt.c ${FW_DIR}/protocol/crc16.c)
+fw_add_test(test_maix_link test_maix_link.c vec_util.c ${FW_DIR}/protocol/maix_link.c ${FW_DIR}/protocol/crc16.c)
+fw_add_test(test_maix_msg test_maix_msg.c vec_util.c ${FW_DIR}/protocol/maix_msg.c)
+fw_add_test(test_time_sync test_time_sync.c ${FW_DIR}/protocol/time_sync.c)

@@ -11,7 +11,7 @@ Code/Vision/
 ├─ geometry/          # 相机标定参数、地面投影 IPM（像素 → 车体 mm）
 ├─ track/             # 对手跟踪（位置、速度、朝向）
 ├─ claw_check.py      # UVC：爪内各类目标计数，前方减速带和斜坡
-├─ link.py            # 与 STM32 的协议，见 Docs/protocols/maixcam-stm32.md
+├─ link/              # 与 STM32 的协议（已实现，v0.2），见 link/README.md 与 Docs/protocols/maixcam-stm32.md
 ├─ calib/             # 标定脚本与结果（小文件）
 └─ models/            # 模型文件；超过 20 MB 的不入库，在 README 里写下载位置
 ```
