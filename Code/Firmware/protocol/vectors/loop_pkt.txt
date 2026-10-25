@@ -1,0 +1,9 @@
+# 串口回环测试包（uart loop）编码金标准向量，C 端 tests/test_loop_pkt.c 与 Python 端共用
+# 包格式（Code/Firmware/protocol/loop_pkt.h）：5A A5 | seq u16 小端 | len u8 | payload | crc16 小端
+#   crc16 = CRC-16/CCITT-FALSE，校验范围 seq..payload（不含帧头）
+# 期望值来源：按上述格式手工拼接，CRC 由 CPython binascii.crc_hqx(data, 0xFFFF) 计算，2026-10-25 生成
+# 格式：每行「seq（4 位十六进制）  payload 十六进制（空写 -）  编码结果十六进制」
+0102 4142 5AA50201024142201B
+0000 - 5AA50000009CCC
+FFFF 00010203040506070809 5AA5FFFF0A000102030405060708094521
+0007 5AA55A 5AA50700035AA55AB6DD
