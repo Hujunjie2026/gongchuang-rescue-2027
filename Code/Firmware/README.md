@@ -90,6 +90,7 @@
 2. 在 CubeMX 安装目录（带 `STM32CubeMX.exe` 和 `jre\` 的那一层）执行：`jre\bin\java -jar STM32CubeMX.exe -q <gen.txt 的路径>`。
 3. 不要执行 login，不要让它下载或更新软件包；本工程用本地已有的 `STM32Cube FW_F4 V1.28.3`。
 4. 生成后看 `git diff --ignore-cr-at-eol`：CubeMX 写出的是 CRLF，`.gitattributes` 提交时会转回 LF，换行差异不算改动。CubeMX 会把 `.ioc` 重新排序保存（第一次用 6.18.1 命令行保存时还追加了一行 `rtos.0.ip=FREERTOS`），都属正常；要确认原有条目一条没丢。
+5. 链接脚本 `STM32F407xx_FLASH.ld` 里有我方添加的 `.noinit` 段（§7.1 的 Bootloader 请求标志用），这个文件没有 USER CODE 区：重新生成后确认 `.noinit` 段还在，丢了就从 git 历史里恢复。
 
 ## 2. 目录约定（生成工程后）
 
@@ -162,6 +163,41 @@ Code/Firmware/
 
 ## 7. 没有 ST-Link 时：通过 COM 口（串口 Bootloader）烧录
 
+### 7.1 一条命令烧录：`Code/Tools/flash.py`（推荐，免接 BOOT0）
+
+在仓库根目录（先激活 `Code/Tools/.venv`）：
+
+```powershell
+python Code/Tools/flash.py               # 自动找 CH340 串口 → 编译 → 进 Bootloader → 烧录校验 → Go → 打印启动日志
+python Code/Tools/flash.py --port COM3 --no-build
+```
+
+脚本按以下顺序进入系统 Bootloader（用户 2026-10-25 选定「b 为主、a 备用」）：
+
+1. **主路**：给运行中的固件发 `reboot boot`。固件在 `.noinit` RAM 写一个标志后软件复位，`main()` 第一句 `sysboot_early()` 在任何外设和 IWDG 初始化之前检查到标志，就跳到系统存储器 0x1FFF 0000（参考手册中文版 §2.4，见 [`bsp/sysboot.h`](bsp/sysboot.h)）。不依赖 DTR/RTS。
+2. **备用**：固件没响应（第一次烧、程序崩溃、旧固件没有 `reboot`）时，脚本用 DTR/RTS 时序经一键下载电路进 Bootloader。
+
+烧完用 Bootloader 的 Go 命令（`-g 0x08000000`）启动。应用发现自己是被 Go 启动的（SYSCFG_MEMRMP.MEM_MODE = 01，系统 Flash 还映射在 0 地址），会再软件复位一次，从干净的复位态运行。所以用 Go 启动时 **BOOT0 必须为低**：§7.2 手动方法里接在 3.3V 的 BOOT0 线没拔就用 `-g`，应用自复位后又会进 Bootloader（这时拔线再按复位即可）。待核实：Go 之后 MEM_MODE 是否确实为 01（第 7 项启动时打印复位原因后确认）。
+
+2026-10-25 实测：主路连续 4 次、备用路线 2 次，全部烧录校验成功并看到启动日志。
+
+**一键下载电路：原理图推导与实测不一致（待核实）**
+
+原理图（`STM32_F4ZG_Pro核心板--原理图-1712M.pdf`「USB接口转串口TTL」）：Q4 基极经 R38 10k 接 CH340 DTR#（13 脚）、发射极接 RTS#（14 脚）、集电极经 R37 10k 上拉并经 D4 接 RST；Q3 基极经 R39 10k 接 RTS#、集电极接 3V3、发射极接 BOOT0（射极跟随）。按 CH340 的 DTR#/RTS# 低电平有效推导，应当是「DTR# 高、RTS# 低」时复位，BOOT0 跟随 RTS#。
+
+本机实测（Windows CH340 驱动，pyserial 的布尔值 True = 有效）：
+
+| 序列 | 结果 |
+|---|---|
+| rts=True → dtr=True → rts=False → dtr=False | 进 Bootloader（0x7F 回 0x79），3/3 |
+| rts=True → 释放 | 复位进应用，3/3 |
+| dtr=True → 释放 | 不复位 |
+| 打开串口时 dtr=False、rts=False（空闲） | 不复位，BOOT0 为低 |
+
+即「rts 有效、dtr 无效」时复位，复位释放时 dtr 有效则进 Bootloader，与上面的推导**正好两路都反、且 DTR/RTS 互换**。原因未确认（板子版本与原理图不同，或驱动行为，厂家文档也提到 CH340 驱动会影响 DTR/RTS），要用万用表量 CH340 13、14 脚才能定论。所以 DTR/RTS 只作备用路线；队友电脑上备用路线失效时，用主路或下面的手动方法。
+
+### 7.2 手动方法（固件没响应、备用路线也失败时）
+
 依据：板子资料《F407ZG 升级版串口下载问题.pdf》。CH340 驱动版本可能会误触发 DTR/RTS，导致自动下载电路工作不稳定，所以厂家建议**手动进入 Bootloader**：
 
 1. 用杜邦线把板子上的 **BOOT0（丝印 BT0 / B0）短接到 3.3V**。
@@ -195,6 +231,7 @@ Code/Firmware/
 | `stop` | 两路电机立即滑行，取消定时 |
 | `enc` | 两路编码器上电以来的累计计数，以及最近 100 ms 的输出轴转速（rpm，每转 500 × 4 × 32 = 64000 计数） |
 | `bat` | 电池电压（V）和 ADC 原始值（D157B 分压 VIN/11 → PC0） |
+| `reboot [boot]` | 软件复位；带 `boot` 时进入系统 Bootloader（`flash.py` 用，见 §7.1） |
 
 **电机安全**（第二批起，详见 [`devices/motor.h`](devices/motor.h)）：
 - 上电默认两路电机滑行（AT8236 IN1 = IN2 = 0），自检不驱动电机。

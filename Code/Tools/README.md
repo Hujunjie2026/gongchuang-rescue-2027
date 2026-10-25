@@ -19,13 +19,22 @@ ser.open()
 
 用串口助手时，也要先关闭 DTR 和 RTS 的自动控制。
 
+## 工具一览
+
+| 脚本 | 用途 |
+|---|---|
+| `serial_term.py` | 串口终端：看启动日志、敲命令行命令（`--send`、`--seconds` 便于脚本调用） |
+| `flash.py` | 一条命令：编译 → 进 Bootloader（`reboot boot`，失败时 DTR/RTS）→ 烧录 → Go → 读启动日志，见 `Code/Firmware/README.md` §7.1 |
+
+电脑端测试：`.venv\Scripts\python -m pytest tests`。
+
 ## Python 环境
 
 ```powershell
 cd Code/Tools
 python -m venv .venv
 .venv\Scripts\activate
-pip install pyserial numpy matplotlib pyyaml
+pip install pyserial numpy matplotlib pyyaml pytest
 ```
 
 `.venv/` 已被 `.gitignore` 排除，不会提交到仓库。
