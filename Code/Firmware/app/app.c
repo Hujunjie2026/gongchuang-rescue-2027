@@ -14,9 +14,11 @@
 
 #include "cli_task.h"
 #include "cmsis_os.h"
+#include "encoder.h"
 #include "heartbeat.h"
 #include "log.h"
 #include "main.h"
+#include "motor.h"
 #include "spi1.h"
 
 /** 心跳任务栈：只写 GPIO、不打印，256 个字（1 KB）绰绰有余 */
@@ -42,6 +44,10 @@ void app_start(void)
     // 先建共享资源的锁，再建会用到它们的任务
     log_init();
     spi1_init();
+
+    // 底盘外设：电机 PWM 启动后两路都是滑行（上电默认停止），编码器开始计数；自检不驱动电机
+    motor_init();
+    encoder_init();
 
     // 任务创建失败只可能是堆不够，属于配置错误，直接停机
     if (osThreadNew(heartbeat_task, NULL, &heartbeat_attr) == NULL ||

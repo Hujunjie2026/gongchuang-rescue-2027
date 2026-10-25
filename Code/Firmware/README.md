@@ -124,7 +124,8 @@ Code/Firmware/
   ctest --test-dir Code/Firmware/build/tests --output-on-failure
   ```
   构建目录放在 `Code/Firmware/build/` 下，已被 `.gitignore` 排除。
-- 目前已有的测试：`test_cli`（命令行参数拆分与命令匹配）、`test_line_asm`（串口字节流切行）。
+- 目前已有的测试：`test_cli`（命令行参数拆分与命令匹配）、`test_line_asm`（串口字节流切行）、`test_motor_calc`（电机占空比 → TIM1 比较值）、`test_encoder_calc`（编码器 16 位回绕增量、计数 → rpm）、`test_battery_calc`（ADC → 电池电压）。
+- 驱动里能在电脑上测的纯计算放在单独的 `*_calc.c`（不 include HAL），HAL 适配层（`motor.c`、`encoder.c`、`battery.c`）走台架实测。
 - 测哪些 seam 先和用户确认，见 `Docs/agents/skills.md` 第 1 节。
 
 ## 4. 任务与频率

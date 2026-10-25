@@ -22,6 +22,7 @@
 #include "stm32f4xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "motor.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -88,7 +89,9 @@ void NMI_Handler(void)
 void HardFault_Handler(void)
 {
   /* USER CODE BEGIN HardFault_IRQn 0 */
-
+  // 安全：HardFault 之后在下面死循环，时基中断（优先级更低）不会再执行，电机定时停车失效，所以先停车。
+  // motor_stop_all 只写 TIM1 寄存器，不依赖 HAL 和 RTOS 状态
+  motor_stop_all();
   /* USER CODE END HardFault_IRQn 0 */
   while (1)
   {

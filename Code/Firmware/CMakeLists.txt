@@ -53,6 +53,12 @@ set(FW_USER_SOURCES
     bsp/time_us.c
     bsp/uart_cb.c
     bsp/uart_rx.c
+    devices/battery.c
+    devices/battery_calc.c
+    devices/encoder.c
+    devices/encoder_calc.c
+    devices/motor.c
+    devices/motor_calc.c
     devices/nrf24.c
     devices/w25q16.c
     protocol/cli.c

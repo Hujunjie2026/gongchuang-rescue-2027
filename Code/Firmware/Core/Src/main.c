@@ -28,6 +28,8 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "encoder.h"
+#include "motor.h"
 #include "time_us.h"
 /* USER CODE END Includes */
 
@@ -193,7 +195,13 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
     HAL_IncTick();
   }
   /* USER CODE BEGIN Callback 1 */
-
+  // TIM6 是 HAL 时基，每 1 ms 中断一次，能打断所有任务：在这里做不能依赖任务调度的事——
+  // 电机定时停车（命令行任务卡死也照样停，devices/motor.h）和编码器 16 位计数回绕累加（devices/encoder.h）
+  if (htim->Instance == TIM6)
+  {
+    motor_tick_1ms();
+    encoder_tick_1ms();
+  }
   /* USER CODE END Callback 1 */
 }
 
@@ -205,6 +213,8 @@ void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
   /* User can add his own implementation to report the HAL error return state */
+  // 安全：下面关中断死等，时基中断也停了，电机定时停车不再生效，所以先把两路电机设为滑行
+  motor_stop_all();
   __disable_irq();
   while (1)
   {
