@@ -41,5 +41,5 @@ while True:
 
 ## 已做的验证
 
-- 电脑端：`Code/Tools/.venv/Scripts/python -m pytest Code/Vision/link/tests`（9 项，含金标准向量）。
+- 电脑端：`Code/Tools/.venv/Scripts/python -m pytest Code/Vision/link/tests`（22 项，含金标准向量；解析器的 16 个场景读 `maix_parse.txt`，与固件 C 测试共用）。
 - 端到端：`Code/Tools/maix_sim.py` 用本目录的代码扮演 MaixCAM2，经 MIXHUB 串口 A 与主控 vision_link 任务互发全部消息 60 s，两个方向零丢帧、零错误，往返延迟约 1.6 ms（[`Docs/tests/measurement-guide.md`](../../../Docs/tests/measurement-guide.md) T12-B）。还没有在真正的 MaixCAM2 上跑过。

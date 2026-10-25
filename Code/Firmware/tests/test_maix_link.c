@@ -1,26 +1,38 @@
 /**
  * @file test_maix_link.c
- * @brief MaixCAM2 链路帧层的电脑端单元测试：编码（第 4 项 seam A）与解析器（seam B），2026-10-26 与用户确认。
+ * @brief MaixCAM2 链路帧层的电脑端单元测试：编码（第 4 项 seam A）与解析器（seam B），
+ *        2026-10-26 与用户确认。
  *
- * 期望值的独立来源：protocol/vectors/maix_frames.txt（gen_maix_vectors.py 按协议表逐字段 struct 拼接、
- * CRC 由 CPython binascii 计算，不依赖本实现；与 Python 端共用），以及按协议格式手写的字节。
+ * 期望值的独立来源：protocol/vectors/maix_frames.txt、maix_parse.txt，与 Python 端共用。
+ * 它们由 gen_maix_vectors.py 按协议表逐字段 struct 拼接、CRC 由 CPython binascii 计算，
+ * 解析器场景的期望值按协议规则手算，不依赖本实现。
  */
 #include "unity.h"
 #include "vec_util.h"
 #include "maix_link.h"
-#include "crc16.h"
 
 #include <stdio.h>
 #include <string.h>
+
+/** 记录器最多记几次回调：向量里单个场景最多交出 4 帧，留余量 */
+#define SPY_MAX_FRAMES 8
+
+/**
+ * 向量文件一行的上限（字符）：最长的 max_payload 场景约 1050 字符
+ * （256 字节帧 512 + 期望 payload 494 + 名字与统计值），取 4096 留余量
+ */
+#define VEC_LINE_MAX 4096
+/** 「输入」「期望帧」两个字段各自的上限（字符）；sscanf 宽度 %2047s 与之对应，留 1 个给 NUL */
+#define VEC_FIELD_MAX 2048
 
 /** 解析器测试用：记录每次好帧回调 */
 typedef struct
 {
     int calls;                         /**< 回调次数 */
-    uint8_t id[8];                     /**< 每次回调的 msg_id（最多记 8 次） */
-    uint8_t seq[8];                    /**< 每次回调的 seq */
-    size_t len[8];                     /**< 每次回调的 payload 长度 */
-    uint8_t payload[8][MAIX_MAX_PAYLOAD]; /**< 每次回调的 payload 拷贝 */
+    uint8_t id[SPY_MAX_FRAMES];                      /**< 每次回调的 msg_id */
+    uint8_t seq[SPY_MAX_FRAMES];                     /**< 每次回调的 seq */
+    size_t len[SPY_MAX_FRAMES];                      /**< 每次回调的 payload 长度 */
+    uint8_t payload[SPY_MAX_FRAMES][MAIX_MAX_PAYLOAD]; /**< 每次回调的 payload 拷贝 */
 } spy_t;
 
 static spy_t spy;
@@ -37,7 +49,7 @@ static maix_rx_t rx;
 static void on_frame(uint8_t id, uint8_t seq, const uint8_t *payload, size_t len, void *ctx)
 {
     (void)ctx;
-    if (spy.calls < 8)
+    if (spy.calls < SPY_MAX_FRAMES)
     {
         spy.id[spy.calls] = id;
         spy.seq[spy.calls] = seq;
@@ -45,20 +57,6 @@ static void on_frame(uint8_t id, uint8_t seq, const uint8_t *payload, size_t len
         memcpy(spy.payload[spy.calls], payload, len);
     }
     spy.calls++;
-}
-
-/**
- * @brief 测试辅助：编码一帧到 out（编码器已由金标准向量单独验证）。
- * @param id      msg_id
- * @param seq     发送序号
- * @param payload 负载字符串（ASCII）
- * @param out     输出缓冲区，至少 MAIX_MAX_FRAME
- * @return 帧字节数
- */
-static size_t make_frame(uint8_t id, uint8_t seq, const char *payload, uint8_t *out)
-{
-    return maix_frame_encode(id, seq, (const uint8_t *)payload, strlen(payload), out,
-                             MAIX_MAX_FRAME);
 }
 
 /** @brief Unity 在每个测试前调用：清空记录器、初始化解析器。 */
@@ -107,163 +105,100 @@ static void test_encode_golden_vectors(void)
     TEST_ASSERT_TRUE(checked >= 4);
 }
 
-/** @brief 一个好帧：回调一次，msg_id、seq、payload 原样交出，good_frames = 1。 */
-static void test_parse_single_good_frame(void)
-{
-    uint8_t f[MAIX_MAX_FRAME];
-    size_t n = make_frame(0x81, 9, "STATUS", f);
-
-    maix_rx_feed(&rx, f, n, on_frame, NULL);
-
-    TEST_ASSERT_EQUAL_INT(1, spy.calls);
-    TEST_ASSERT_EQUAL_HEX8(0x81, spy.id[0]);
-    TEST_ASSERT_EQUAL_UINT8(9, spy.seq[0]);
-    TEST_ASSERT_EQUAL_size_t(6, spy.len[0]);
-    TEST_ASSERT_EQUAL_MEMORY("STATUS", spy.payload[0], 6);
-    TEST_ASSERT_EQUAL_UINT32(1, rx.stats.good_frames);
-}
-
-/** @brief 半帧：拆成 3、5、剩余三段喂入，收齐前不回调，收齐后结果与整帧相同。 */
-static void test_parse_split_frame(void)
-{
-    uint8_t f[MAIX_MAX_FRAME];
-    size_t n = make_frame(0x83, 1, "targets", f);
-
-    maix_rx_feed(&rx, f, 3, on_frame, NULL);
-    maix_rx_feed(&rx, f + 3, 5, on_frame, NULL);
-    TEST_ASSERT_EQUAL_INT(0, spy.calls);
-    maix_rx_feed(&rx, f + 8, n - 8, on_frame, NULL);
-
-    TEST_ASSERT_EQUAL_INT(1, spy.calls);
-    TEST_ASSERT_EQUAL_MEMORY("targets", spy.payload[0], 7);
-}
-
-/** @brief 粘包：两帧一次喂入，依次回调（第二帧 payload 为空也要能交出）。 */
-static void test_parse_two_frames_in_one_feed(void)
-{
-    uint8_t buf[2 * MAIX_MAX_FRAME];
-    size_t n = make_frame(0x81, 1, "ab", buf);
-    n += make_frame(0x04, 2, "", buf + n);
-
-    maix_rx_feed(&rx, buf, n, on_frame, NULL);
-
-    TEST_ASSERT_EQUAL_INT(2, spy.calls);
-    TEST_ASSERT_EQUAL_HEX8(0x04, spy.id[1]);
-    TEST_ASSERT_EQUAL_size_t(0, spy.len[1]);
-}
-
-/** @brief 开头垃圾：3 个随意字节 + 孤立的 AA（后面不是 55）再接好帧 → 好帧照常解析，丢弃 4 字节。 */
-static void test_parse_resyncs_after_garbage(void)
-{
-    uint8_t buf[4 + MAIX_MAX_FRAME] = {0x01, 0x55, 0x37, 0xAA};
-    size_t n = 4 + make_frame(0x82, 3, "resp", buf + 4);
-
-    maix_rx_feed(&rx, buf, n, on_frame, NULL);
-
-    TEST_ASSERT_EQUAL_INT(1, spy.calls);
-    TEST_ASSERT_EQUAL_HEX8(0x82, spy.id[0]);
-    TEST_ASSERT_EQUAL_UINT32(4, rx.stats.skipped_bytes);
-}
-
-/** @brief CRC 错：改坏第一帧 payload 的一个字节 → 不回调、crc_errors = 1；后面的好帧照样交出。 */
-static void test_parse_crc_error_then_recovers(void)
-{
-    uint8_t buf[2 * MAIX_MAX_FRAME];
-    size_t n1 = make_frame(0x81, 1, "abc", buf);
-    buf[MAIX_HDR_LEN + 1u] ^= 0x10u; // 改坏 payload 第 2 个字节
-    size_t n = n1 + make_frame(0x81, 2, "def", buf + n1);
-
-    maix_rx_feed(&rx, buf, n, on_frame, NULL);
-
-    TEST_ASSERT_EQUAL_INT(1, spy.calls);
-    TEST_ASSERT_EQUAL_UINT8(2, spy.seq[0]);
-    TEST_ASSERT_EQUAL_UINT32(1, rx.stats.crc_errors);
-}
-
-/** @brief len = 248（超过 247）的假帧头：立即重新同步，不会傻等 257 字节而吞掉后面的好帧。 */
-static void test_parse_oversize_len_resyncs(void)
-{
-    uint8_t buf[7 + MAIX_MAX_FRAME] = {0xAA, 0x55, 0x01, 0x83, 0x00, 248, 0x00};
-    size_t n = 7 + make_frame(0x84, 5, "opp", buf + 7);
-
-    maix_rx_feed(&rx, buf, n, on_frame, NULL);
-
-    TEST_ASSERT_EQUAL_INT(1, spy.calls);
-    TEST_ASSERT_EQUAL_HEX8(0x84, spy.id[0]);
-    TEST_ASSERT_EQUAL_UINT32(0, rx.stats.crc_errors);
-    TEST_ASSERT_EQUAL_UINT32(7, rx.stats.skipped_bytes);
-}
-
 /**
- * @brief 版本不符（v0.2 约定 3）：ver = 0x02 但 CRC 正确的一帧 → 不回调、ver_errors = 1、不计 CRC 错，
- *        整帧丢弃（不当作垃圾逐字节跳过，skipped_bytes 仍为 0），后面的好帧照常交出。
- *        这一帧手工拼：协议格式 AA 55 | 02 | 81 | 00 | 01 00 | 7A | crc，CRC 用 crc16 模块按协议范围计算。
+ * @brief 测试辅助：把向量里的分段输入（各段十六进制以 | 分隔）逐段喂入解析器，模拟半帧与粘包。
+ * @param chunks 例如 "AA55|0181..."；会被 strtok 改写（strtok 不可重入，只在单线程测试里用）
  */
-static void test_parse_version_mismatch_dropped(void)
+static void feed_chunks(char *chunks)
 {
-    uint8_t buf[10 + MAIX_MAX_FRAME] = {0xAA, 0x55, 0x02, 0x81, 0x00, 0x01, 0x00, 0x7A};
-    uint16_t crc = crc16_ccitt(CRC16_CCITT_INIT, &buf[2], 6); // 范围 ver..payload：6 字节
-    buf[8] = (uint8_t)(crc & 0xFFu);
-    buf[9] = (uint8_t)(crc >> 8);
-    size_t n = 10 + make_frame(0x81, 1, "ok", buf + 10);
-
-    maix_rx_feed(&rx, buf, n, on_frame, NULL);
-
-    TEST_ASSERT_EQUAL_INT(1, spy.calls);
-    TEST_ASSERT_EQUAL_UINT8(1, spy.seq[0]);
-    TEST_ASSERT_EQUAL_UINT32(1, rx.stats.ver_errors);
-    TEST_ASSERT_EQUAL_UINT32(0, rx.stats.crc_errors);
-    TEST_ASSERT_EQUAL_UINT32(0, rx.stats.skipped_bytes);
-}
-
-/**
- * @brief 测试辅助：按顺序喂入一串 seq 的好帧（msg_id 0x81，payload "s"）。
- * @param seqs 序号数组
- * @param k    个数
- */
-static void feed_seqs(const uint8_t *seqs, size_t k)
-{
-    uint8_t f[MAIX_MAX_FRAME];
-    for (size_t i = 0; i < k; i++)
+    // 一段最多是两帧粘包（sticky_two 场景），所以容量取两帧上限
+    uint8_t buf[2 * MAIX_MAX_FRAME];
+    // 每段单独一次 maix_rx_feed：段与段之间的边界就是「一次 DMA/IDLE 收到的字节」
+    for (char *tok = strtok(chunks, "|"); tok != NULL; tok = strtok(NULL, "|"))
     {
-        size_t n = make_frame(0x81, seqs[i], "s", f);
-        maix_rx_feed(&rx, f, n, on_frame, NULL);
+        size_t n = vec_hex_to_bytes(tok, buf, sizeof buf);
+        maix_rx_feed(&rx, buf, n, on_frame, NULL);
     }
 }
 
-/** @brief 丢帧统计（v0.2 约定 4）：seq 10、11、14 → 缺 12、13，lost_frames = 2。 */
-static void test_seq_gap_counts_lost(void)
+/**
+ * @brief 测试辅助：核对记录器收到的帧与向量里的期望帧（msg_id:seq:payload 以 , 分隔，无帧写 -）。
+ * @param frames 期望帧文本；会被 strtok 改写（strtok 不可重入，只在单线程测试里用）
+ * @param name   场景名，断言失败时作为提示
+ */
+static void check_frames(char *frames, const char *name)
 {
-    const uint8_t seqs[] = {10, 11, 14};
-    feed_seqs(seqs, 3);
-    TEST_ASSERT_EQUAL_UINT32(2, rx.stats.lost_frames);
-}
-
-/** @brief seq 是 u8：254、255、1 → 只缺 0，lost_frames = 1。 */
-static void test_seq_wraparound(void)
-{
-    const uint8_t seqs[] = {254, 255, 1};
-    feed_seqs(seqs, 3);
-    TEST_ASSERT_EQUAL_UINT32(1, rx.stats.lost_frames);
-}
-
-/** @brief 乱序的旧帧（差 ≥ 128）不算丢帧：50、51 之后来了 40 → lost_frames 仍为 0。 */
-static void test_seq_old_frame_not_counted(void)
-{
-    const uint8_t seqs[] = {50, 51, 40};
-    feed_seqs(seqs, 3);
-    TEST_ASSERT_EQUAL_UINT32(0, rx.stats.lost_frames);
+    int k = 0;
+    // "-" 表示这个场景一帧都不应交出
+    if (strcmp(frames, "-") != 0)
+    {
+        for (char *tok = strtok(frames, ","); tok != NULL; tok = strtok(NULL, ","))
+        {
+            unsigned id;
+            unsigned seq;
+            char payload_hex[2 * MAIX_MAX_PAYLOAD + 1];
+            // %494s：payload 最多 247 字节 = 494 个十六进制字符，与 payload_hex 容量一致
+            int fields = sscanf(tok, "%x:%u:%494s", &id, &seq, payload_hex);
+            TEST_ASSERT_EQUAL_INT_MESSAGE(3, fields, name);
+            TEST_ASSERT_TRUE_MESSAGE(k < SPY_MAX_FRAMES, name);
+            uint8_t expect[MAIX_MAX_PAYLOAD];
+            size_t plen = vec_hex_to_bytes(payload_hex, expect, sizeof expect);
+            TEST_ASSERT_EQUAL_HEX8_MESSAGE(id, spy.id[k], name);
+            TEST_ASSERT_EQUAL_UINT8_MESSAGE(seq, spy.seq[k], name);
+            TEST_ASSERT_EQUAL_size_t_MESSAGE(plen, spy.len[k], name);
+            if (plen > 0)
+            {
+                TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(expect, spy.payload[k], plen, name);
+            }
+            k++;
+        }
+    }
+    TEST_ASSERT_EQUAL_INT_MESSAGE(k, spy.calls, name);
 }
 
 /**
- * @brief 旧帧之后再来正常帧：50、51、40、52 → 40 是旧帧，既不计丢帧、也不能把期望序号拉回 41；
- *        52 紧跟在 51 之后，所以丢帧仍为 0（若期望序号被拉回 41，会误算出 11）。
+ * @brief 解析器场景（与 Python 端共用 maix_parse.txt）：半帧、粘包、垃圾字节后重同步、CRC 错、
+ *        len 超限、payload 上限、版本不符、seq 跳号/回绕/旧帧。
+ *        每个场景用一个新解析器，核对交出的帧和五项统计值。
  */
-static void test_seq_old_frame_does_not_reset_expectation(void)
+static void test_parse_scenarios(void)
 {
-    const uint8_t seqs[] = {50, 51, 40, 52};
-    feed_seqs(seqs, 4);
-    TEST_ASSERT_EQUAL_UINT32(0, rx.stats.lost_frames);
+    FILE *f = fopen(VECTORS_DIR "/maix_parse.txt", "r");
+    TEST_ASSERT_NOT_NULL_MESSAGE(f, "cannot open maix_parse vector file");
+    static char line[VEC_LINE_MAX];
+    int checked = 0;
+    while (fgets(line, sizeof line, f) != NULL)
+    {
+        if (line[0] == '#' || line[0] == '\n')
+        {
+            continue;
+        }
+        static char chunks[VEC_FIELD_MAX];
+        static char frames[VEC_FIELD_MAX];
+        char name[64]; // 场景名是短英文标识，sscanf 宽度 %63s 与之对应
+        unsigned good;
+        unsigned crc;
+        unsigned ver;
+        unsigned lost;
+        unsigned skipped;
+        int fields = sscanf(line, "%63s %2047s %2047s %u %u %u %u %u", name, chunks, frames,
+                            &good, &crc, &ver, &lost, &skipped);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(8, fields, line);
+
+        // 每个场景从干净状态开始，与 Unity 每个测试前的 setUp 相同
+        setUp();
+        feed_chunks(chunks);
+        check_frames(frames, name);
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(good, rx.stats.good_frames, name);
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(crc, rx.stats.crc_errors, name);
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(ver, rx.stats.ver_errors, name);
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(lost, rx.stats.lost_frames, name);
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(skipped, rx.stats.skipped_bytes, name);
+        checked++;
+    }
+    fclose(f);
+    // 向量文件不能被意外清空：至少要有 16 个场景
+    TEST_ASSERT_TRUE(checked >= 16);
 }
 
 /**
@@ -274,16 +209,6 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_encode_golden_vectors);
-    RUN_TEST(test_parse_single_good_frame);
-    RUN_TEST(test_parse_split_frame);
-    RUN_TEST(test_parse_two_frames_in_one_feed);
-    RUN_TEST(test_parse_resyncs_after_garbage);
-    RUN_TEST(test_parse_crc_error_then_recovers);
-    RUN_TEST(test_parse_oversize_len_resyncs);
-    RUN_TEST(test_parse_version_mismatch_dropped);
-    RUN_TEST(test_seq_gap_counts_lost);
-    RUN_TEST(test_seq_wraparound);
-    RUN_TEST(test_seq_old_frame_not_counted);
-    RUN_TEST(test_seq_old_frame_does_not_reset_expectation);
+    RUN_TEST(test_parse_scenarios);
     return UNITY_END();
 }

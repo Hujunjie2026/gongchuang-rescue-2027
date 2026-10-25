@@ -1,15 +1,16 @@
 """Code/Vision/link 的电脑端测试（pytest），场景与固件 tests/test_maix_link.c、test_maix_msg.c、test_time_sync.c 一一对应。
 
-期望值的独立来源：Code/Firmware/protocol/vectors/maix_frames.txt、maix_msgs.txt（gen_maix_vectors.py 按协议表
+期望值的独立来源：Code/Firmware/protocol/vectors/maix_frames.txt、maix_msgs.txt、maix_parse.txt（gen_maix_vectors.py 按协议表
 逐字段生成，C 与 Python 共用），以及按协议 v0.2 公式手算的数。
 运行（在仓库根目录，用 Code/Tools/.venv）：``Code/Tools/.venv/Scripts/python -m pytest Code/Vision/link/tests``
 """
 
 from __future__ import annotations
 
-import struct
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -65,64 +66,63 @@ def test_encode_golden_vectors() -> None:
 
 # ---- seam B：帧解析器 ----
 
-def collect(rx: FrameRx, *chunks: bytes) -> list[tuple[int, int, bytes]]:
-    """依次喂入若干段字节。
+def parse_chunks(chunks_hex: str) -> list[bytes]:
+    """把向量里的分段输入（各段十六进制以 | 分隔）转成字节段列表。
 
     Args:
-        rx: 解析器。
-        *chunks: 字节段。
+        chunks_hex: 例如 ``"AA55|0181..."``。
 
     Returns:
-        收到的 (msg_id, seq, payload) 列表。
+        各段字节。
     """
+    return [unhex(c) for c in chunks_hex.split("|")]
+
+
+def parse_frames(frames_txt: str) -> list[tuple[int, int, bytes]]:
+    """把向量里的期望帧（``msg_id:seq:payload`` 以 , 分隔，无帧写 -）转成列表。
+
+    Args:
+        frames_txt: 例如 ``"81:1:6162,04:2:-"``。
+
+    Returns:
+        (msg_id, seq, payload) 列表。
+    """
+    if frames_txt == "-":
+        return []
+    out = []
+    for item in frames_txt.split(","):
+        mid, seq, payload = item.split(":")
+        out.append((int(mid, 16), int(seq), unhex(payload)))
+    return out
+
+
+PARSE_ROWS = rows("maix_parse.txt")
+
+
+@pytest.mark.parametrize("row", PARSE_ROWS, ids=[r[0] for r in PARSE_ROWS])
+def test_parse_scenarios(row: list[str]) -> None:
+    """与 C 端共用的解析器场景（半帧、粘包、垃圾字节、CRC 错、len 超限、版本不符、seq 跳号/回绕/旧帧）。
+
+    各段依次喂入一个新解析器，交出的帧与五项统计值都要与向量一致。
+
+    Args:
+        row: maix_parse.txt 的一行拆成的 8 个字段：场景名、分段输入、期望帧、
+            good_frames crc_errors ver_errors lost_frames skipped_bytes。
+    """
+    assert len(row) == 8, row
+    _, chunks_hex, frames_txt, *stats = row
+    rx = FrameRx()
     got: list[tuple[int, int, bytes]] = []
-    for c in chunks:
+    for c in parse_chunks(chunks_hex):
         rx.feed(c, lambda i, s, p: got.append((i, s, p)))
-    return got
+    assert got == parse_frames(frames_txt)
+    s = rx.stats
+    assert [s.good_frames, s.crc_errors, s.ver_errors, s.lost_frames, s.skipped_bytes] == [int(v) for v in stats]
 
 
-def test_parse_good_split_and_sticky() -> None:
-    """好帧整体、拆三段、两帧粘包（含空 payload）。"""
-    f = encode_frame(0x81, 9, b"STATUS")
-    assert collect(FrameRx(), f) == [(0x81, 9, b"STATUS")]
-    assert collect(FrameRx(), f[:3], f[3:8], f[8:]) == [(0x81, 9, b"STATUS")]
-    two = encode_frame(0x81, 1, b"ab") + encode_frame(0x04, 2, b"")
-    assert collect(FrameRx(), two) == [(0x81, 1, b"ab"), (0x04, 2, b"")]
-
-
-def test_parse_resync_crc_and_oversize() -> None:
-    """开头垃圾（含孤立 AA）、CRC 错后恢复、len = 248 的假帧头都能重新同步。"""
-    rx = FrameRx()
-    assert collect(rx, b"\x01\x55\x37\xaa" + encode_frame(0x82, 3, b"resp")) == [(0x82, 3, b"resp")]
-    assert rx.stats.skipped_bytes == 4
-
-    bad = bytearray(encode_frame(0x81, 1, b"abc"))
-    bad[8] ^= 0x10
-    rx = FrameRx()
-    assert collect(rx, bytes(bad) + encode_frame(0x81, 2, b"def")) == [(0x81, 2, b"def")]
-    assert rx.stats.crc_errors == 1
-
-    rx = FrameRx()
-    fake = bytes([0xAA, 0x55, 0x01, 0x83, 0x00, 248, 0x00])
-    assert collect(rx, fake + encode_frame(0x84, 5, b"opp")) == [(0x84, 5, b"opp")]
-    assert rx.stats.crc_errors == 0 and rx.stats.skipped_bytes == 7
-
-
-def test_parse_version_mismatch_dropped() -> None:
-    """ver = 0x02 且 CRC 正确：整帧丢弃、ver_errors = 1，不当垃圾逐字节跳过。"""
-    body = bytes([0x02, 0x81, 0x00, 0x01, 0x00, 0x7A])
-    v2 = b"\xaa\x55" + body + struct.pack("<H", crc16_ccitt(body))
-    rx = FrameRx()
-    assert collect(rx, v2 + encode_frame(0x81, 1, b"ok")) == [(0x81, 1, b"ok")]
-    assert (rx.stats.ver_errors, rx.stats.crc_errors, rx.stats.skipped_bytes) == (1, 0, 0)
-
-
-def test_seq_gap_wrap_and_old() -> None:
-    """seq 10、11、14 → 丢 2；254、255、1 → 丢 1；50、51、40 → 旧帧不计；50、51、40、52 → 旧帧不拉回期望序号，丢 0。"""
-    for seqs, lost in (([10, 11, 14], 2), ([254, 255, 1], 1), ([50, 51, 40], 0), ([50, 51, 40, 52], 0)):
-        rx = FrameRx()
-        collect(rx, *(encode_frame(0x81, s, b"s") for s in seqs))
-        assert rx.stats.lost_frames == lost, seqs
+def test_parse_vectors_present() -> None:
+    """向量文件不能被意外清空：至少要有 16 个场景。"""
+    assert len(PARSE_ROWS) >= 16
 
 
 # ---- seam C：消息打包/解包 ----
