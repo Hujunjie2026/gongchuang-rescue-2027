@@ -23,6 +23,7 @@ typedef enum
  * @param argument 未使用
  *
  * 每 500 ms 翻转一次 LED0（亮 500 ms、灭 500 ms = 1 Hz），并按最近一次自检结果更新 LED1。
+ * 第 7 项 safety 任务实现之前，也由它每 500 ms 喂一次 IWDG（最短超时 1.02 s）。
  * 同时调用 time_us64()，保证它每 71 分钟内至少被调用一次（见 time_us.h）。永不返回。
  */
 void heartbeat_task(void *argument);

@@ -5,6 +5,7 @@
 #include "heartbeat.h"
 
 #include "cmsis_os.h"
+#include "iwdg.h"
 #include "main.h"
 #include "selftest.h"
 #include "time_us.h"
@@ -87,5 +88,10 @@ void heartbeat_task(void *argument)
 
         // 顺带推进 64 位时间戳的回绕检测（要求 71 分钟内至少调用一次，这里每 500 ms 一次）
         (void)time_us64();
+
+        // 临时喂狗：IWDG 最短超时 1.02 s（Core/Src/iwdg.c），这里每 500 ms 喂一次。
+        // 只能证明「调度器和本任务还在跑」，证明不了别的任务没卡死。
+        // TODO(胡珺杰): 第 7 项 safety 任务实现后删掉这里，改为「各关键任务都按时报到才喂狗」
+        HAL_IWDG_Refresh(&hiwdg);
     }
 }

@@ -90,7 +90,24 @@
 2. 在 CubeMX 安装目录（带 `STM32CubeMX.exe` 和 `jre\` 的那一层）执行：`jre\bin\java -jar STM32CubeMX.exe -q <gen.txt 的路径>`。
 3. 不要执行 login，不要让它下载或更新软件包；本工程用本地已有的 `STM32Cube FW_F4 V1.28.3`。
 4. 生成后看 `git diff --ignore-cr-at-eol`：CubeMX 写出的是 CRLF，`.gitattributes` 提交时会转回 LF，换行差异不算改动。CubeMX 会把 `.ioc` 重新排序保存（第一次用 6.18.1 命令行保存时还追加了一行 `rtos.0.ip=FREERTOS`），都属正常；要确认原有条目一条没丢。
-5. 链接脚本 `STM32F407xx_FLASH.ld` 里有我方添加的 `.noinit` 段（§7.1 的 Bootloader 请求标志用），这个文件没有 USER CODE 区：重新生成后确认 `.noinit` 段还在，丢了就从 git 历史里恢复。
+5. 链接脚本 `STM32F407xx_FLASH.ld` 里有我方添加的 `.noinit` 段（§7.1 的 Bootloader 请求标志用），这个文件没有 USER CODE 区：重新生成后确认 `.noinit` 段还在，丢了就从 git 历史里恢复。第三批生成时 CubeMX 重写了这个文件，但内容只改了换行符，`.noinit` 还在（2026-10-25）。
+
+### 1.8 第三批：串口、I²C、舵机 PWM、独立看门狗（2026-10-25）
+
+引脚和 DMA 以 [`pinmap.md`](../../Docs/hardware/pinmap.md) v2.1 §2、§3 为准，本批没有改引脚表。BMI323 的 INT1/INT2 暂时没接（模块没焊排针），**PF6/PF7 本批不配置**，保持未使用。
+
+| 位置 | 设置 | 依据 / 理由 |
+|---|---|---|
+| Connectivity → USART2 | Asynchronous，PD5 TX / PD6 RX，**921600** 8N1。DMA：USART2_RX → **DMA1 Stream5（Ch4）Circular**，USART2_TX → **DMA1 Stream6（Ch4）Normal**。NVIC：USART2 global interrupt | MaixCAM2 链路（协议 §1）。APB1 42 MHz、16 倍过采样：USARTDIV = 42 MHz /（16 × 921600）= 2.848，取 2 + 14/16 = 2.875 → 实际 913043 bit/s，误差 −0.93%（pinmap §4） |
+| Connectivity → USART3 | Asynchronous，PD8 TX / PD9 RX，115200 8N1。DMA：USART3_RX → **DMA1 Stream1（Ch4）Circular**；TX 用中断。NVIC：USART3 global interrupt | HWT101 默认 115200 |
+| Connectivity → I2C1 / I2C2 | I2C1 PB6 SCL / PB7 SDA，I2C2 PB10 SCL / PB11 SDA；**Fast Mode 400 kHz**，Duty 2；**不开 DMA**，NVIC 勾 event 和 error 中断 | 不开 DMA 的理由（用户 2026-10-25 同意）：单次传输短（BMI323G 每样本约 12 B，SEN0628 8×8 一帧约 130 B，400 kHz 下约 3 ms），中断方式已经不忙等；F4 的 I²C（v1）配 DMA 要处理收尾字节 NACK/STOP 的时序，收益只有约 1–2% CPU。pinmap §3 给 I2C1_RX / I2C2_RX 分配的 DMA1 S0 / S3 保留不动，以后 CPU 不够再开 |
+| Timers → TIM9 | CH1 = PWM Generation CH1（**PE5**），CH2 = PWM Generation CH2（**PE6**）；Prescaler = **167**，Counter Period = **19999**，Pulse = 0 | 定时器时钟 168 MHz（APB2 ×2）÷ 168 = 1 MHz（1 µs/计数），÷ 20000 = **50 Hz**；Pulse = 0 → 上电不输出脉冲，舵机不动 |
+| System Core → IWDG | Activated；Prescaler = **32**，Reload = **1499** | 超时 T = 32 × 1500 / fLSI；fLSI 17 / 32 / 47 kHz（数据手册 Table 35）→ **2.82 / 1.50 / 1.02 s**。标称 1.5 s 由用户 2026-10-25 同意：最短 1.02 s 要容得下 W25Q16 扇区擦除等阻塞操作（tSE 最大值**待核实**，第 8 项查原厂手册），最长 2.82 s 远小于 15 s 规则和安全层 5 s 判定。生成代码在 `MX_IWDG_Init` 里立即启动看门狗，USER CODE 区加了调试冻结（`__HAL_DBGMCU_FREEZE_IWDG`） |
+| NVIC | USART2、USART3、I2C1/2 EV/ER、DMA1 Stream1/5/6 的 Preemption Priority 全部 **5** | 这些中断都会调用 FreeRTOS API，优先级数值必须 ≥ 5（configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY） |
+
+生成代码顺带在 `SystemClock_Config` 里打开了 LSI（`RCC_OSCILLATORTYPE_LSI`，IWDG 的时钟源），PLL 和各总线分频没有变。
+
+**IWDG 与烧录**：第 7 项 safety 任务完成之前，由 heartbeat 任务每 500 ms 临时喂狗。实测在看门狗运行时用 §7.1 的 `reboot boot` 烧录（编程约 16 s，是超时的 10 倍）仍然成功，说明软件复位后 IWDG 已停，进入 Bootloader 不会被看门狗打断。前提是选项字节 WDG_SW 为出厂默认的「软件看门狗」；如果改成硬件看门狗，上电即启动、复位也停不下来，这个流程就不成立。
 
 ## 2. 目录约定（生成工程后）
 
