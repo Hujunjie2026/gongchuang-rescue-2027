@@ -60,6 +60,37 @@
    ```
 3. 在群里发「解锁 .ioc」。
 
+### 1.6 第二批：底盘台架（电机 PWM、编码器、电池电压，2026-10-25）
+
+引脚以 [`pinmap.md`](../../Docs/hardware/pinmap.md) v2.1 为准，本批没有改引脚表。已有配置（时钟树、FreeRTOS、USART1、SPI1、TIM2、TIM6、各 GPIO）保持不变。
+
+| 位置 | 设置 | 依据 |
+|---|---|---|
+| Timers → TIM1 | Channel1–4 = **PWM Generation CHx**，引脚 **PE9 / PE11 / PE13 / PE14**（CubeMX 默认是 PA8–PA11，要在芯片图上点选）。Prescaler = **0**，Counter Period = **16799**，四路 Pulse = 0。不开互补输出（CHxN），Dead Time = 0 | 定时器时钟 168 MHz（APB2 ×2）÷ 16800 = **10 kHz**，AT8236 厂家推荐值（pinmap §2）；AT8236 芯片内部自带死区，典型 250 ns（芯片手册 p.4 电气特性 tDEAD、p.6「死区时间」） |
+| Timers → TIM3 | Combined Channels = **Encoder Mode**，引脚 **PA6 / PA7**；Encoder Mode = **TI1 and TI2**（4 倍频）；Prescaler = 0，Counter Period = 65535；IC1/IC2 Input Filter = **6** | 滤波推算见下 |
+| Timers → TIM4 | 同 TIM3，引脚 **PD12 / PD13**（CubeMX 默认是 PB6/PB7，要点选） | 同上 |
+| Analog → ADC1 | 只勾 **IN10**（PC0）；Clock Prescaler = **PCLK2 / 4**；12 位；Scan / Continuous / DMA 全部关闭；软件触发；Rank 1 Sampling Time = **480 Cycles**。IN11（PC1）本批不配（分压电阻还没装） | 见下 |
+
+**编码器输入滤波（ICxF = 6）**：MG370 空载最高 300 + 36 = 336 rpm（[`INDEX.md`](../../Docs/datasheets/INDEX.md)，产品说明手册表 5-1），× 减速比 32 = 电机轴 10752 rpm = 179.2 r/s，× 500 ppr（表 5-3）≈ **89.6 kHz/相**，一个周期 11.2 µs；A、B 两相共 4 个边沿，4 倍频后相邻边沿最小间隔约 **2.8 µs**。TIM3/TIM4 时钟 84 MHz（APB1 ×2），CKD = 1 分频，所以 fDTS = 84 MHz。ICxF = 0110 表示采样频率 fDTS/4 = 21 MHz、连续 N = 6 次相同才确认电平（参考手册 §15.4.7 TIMx_CCMR1，中文版 p.434），滤波延迟 6 ÷ 21 MHz ≈ **0.29 µs**，约为 2.8 µs 的 1/10：比这短的毛刺（电机 PWM 开关沿耦合到杜邦线上的干扰）被滤掉，正常边沿不会丢。再往上一档（0111，0.38 µs）余量开始变小，档位越高越容易在最高转速、两相相位不均时丢计数。
+
+**编码器引脚绝对不能配成 Analog**：PA6/PA7/PD12/PD13 是 FT 引脚，接 5 V 编码器信号；FT 引脚在模拟模式下不耐 5 V（数据手册 Table 7 注 4）。
+
+**ADC**：PCLK2 = 84 MHz，CubeMX 默认 /2 = 42 MHz，超过数据手册 Table 67 的 fADC 上限 36 MHz（VDDA 2.4–3.6 V），所以改成 /4 = 21 MHz。分压器 R9 10k / R1 1k（D157B 原理图），源阻抗 10k∥1k ≈ 0.91 kΩ；采样 480 周期 = 22.9 µs，一次转换（含 12 周期量化）约 23.4 µs，远大于所需。没有给 ADC 分配 DMA（pinmap §3），用轮询读取。
+
+### 1.7 用 CubeMX 命令行重新生成代码（不开图形界面）
+
+改完 `.ioc` 后可以用命令行生成，效果和点 GENERATE CODE 一样（[官方 CLI 文档](https://dev.st.com/stm32cube-docs/stm32cubemx/6.18.0/en/docs/markup/CubeMX_CLI.html)）：
+
+1. 关掉 CubeMX 图形界面。在仓库外建一个脚本文件，例如 `gen.txt`，内容三行（路径换成你的）：
+   ```
+   config load "D:/Projects/gongchuang-rescue-2027/Code/Firmware/Firmware.ioc"
+   project generate
+   exit
+   ```
+2. 在 CubeMX 安装目录（带 `STM32CubeMX.exe` 和 `jre\` 的那一层）执行：`jre\bin\java -jar STM32CubeMX.exe -q <gen.txt 的路径>`。
+3. 不要执行 login，不要让它下载或更新软件包；本工程用本地已有的 `STM32Cube FW_F4 V1.28.3`。
+4. 生成后看 `git diff --ignore-cr-at-eol`：CubeMX 写出的是 CRLF，`.gitattributes` 提交时会转回 LF，换行差异不算改动。CubeMX 会把 `.ioc` 重新排序保存（第一次用 6.18.1 命令行保存时还追加了一行 `rtos.0.ip=FREERTOS`），都属正常；要确认原有条目一条没丢。
+
 ## 2. 目录约定（生成工程后）
 
 ```
