@@ -142,7 +142,7 @@ Code/Firmware/
   ctest --test-dir Code/Firmware/build/tests --output-on-failure
   ```
   构建目录放在 `Code/Firmware/build/` 下，已被 `.gitignore` 排除。
-- 目前已有的测试：`test_cli`（命令行参数拆分与命令匹配）、`test_line_asm`（串口字节流切行）、`test_motor_calc`（电机占空比 → TIM1 比较值）、`test_encoder_calc`（编码器 16 位回绕增量、计数 → rpm）、`test_battery_calc`（ADC → 电池电压）、`test_crc16`（CRC-16/CCITT-FALSE）、`test_loop_pkt`（串口回环测试包编码与解析）。
+- 目前已有的测试：`test_cli`（命令行参数拆分与命令匹配）、`test_line_asm`（串口字节流切行）、`test_motor_calc`（电机占空比 → TIM1 比较值）、`test_encoder_calc`（编码器 16 位回绕增量、计数 → rpm）、`test_battery_calc`（ADC → 电池电压）、`test_crc16`（CRC-16/CCITT-FALSE）、`test_loop_pkt`（串口回环测试包编码与解析）、`test_maix_link`（MaixCAM2 帧编码与解析）、`test_maix_msg`（各消息打包解包）、`test_time_sync`（时钟偏移估计）。
 - 金标准测试向量放在 `protocol/vectors/`，C 测试和 `Code/Tools/tests/` 的 Python 测试共用同一份文件。
 - 驱动里能在电脑上测的纯计算放在单独的 `*_calc.c`（不 include HAL），HAL 适配层（`motor.c`、`encoder.c`、`battery.c`）走台架实测。
 - 测哪些 seam 先和用户确认，见 `Docs/agents/skills.md` 第 1 节。
@@ -250,6 +250,7 @@ python Code/Tools/flash.py --port COM3 --no-build
 | `enc` | 两路编码器上电以来的累计计数，以及最近 100 ms 的输出轴转速（rpm，每转 500 × 4 × 32 = 64000 计数） |
 | `bat` | 电池电压（V）和 ADC 原始值（D157B 分压 VIN/11 → PC0） |
 | `uart loop <2\|3> <bytes> <rounds>` | **台架调试用**：串口双向 CRC 包压力测试，结果一行 key=value；USART2 配合 `Code/Tools/uart_loop.py`，USART3 用 PD8↔PD9 自环（Docs/tests/measurement-guide.md T12-A） |
+| `vlink [on\|off\|reset]` | MaixCAM2 链路（vision_link 任务，USART2）的统计：帧、丢帧、各消息计数、往返延迟、时钟偏移；`off` 把 USART2 让给 `uart loop 2`（T12-B） |
 | `reboot [boot]` | 软件复位；带 `boot` 时进入系统 Bootloader（`flash.py` 用，见 §7.1） |
 
 **电机安全**（第二批起，详见 [`devices/motor.h`](devices/motor.h)）：

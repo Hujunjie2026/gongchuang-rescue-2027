@@ -4,9 +4,10 @@
  *
  * 任务一览（FreeRTOS 堆 32 KB，见 FreeRTOSConfig.h configTOTAL_HEAP_SIZE；
  * 优先级按 Docs/plan/system-design.md §10 的任务表）：
- *   | 任务      | 优先级     | 栈   | 作用                          |
- *   | heartbeat | Low1       | 1 KB | LED0 1 Hz 闪烁、LED1 自检状态 |
- *   | cli       | Low        | 4 KB | 启动信息、自检、命令行          |
+ *   | 任务        | 优先级     | 栈   | 作用                                    |
+ *   | vision_link | Normal     | 2 KB | MaixCAM2 链路收发、时间同步（vision_link.h） |
+ *   | heartbeat   | Low1       | 1 KB | LED0 1 Hz 闪烁、LED1 自检状态、临时喂狗   |
+ *   | cli         | Low        | 4 KB | 启动信息、自检、命令行                    |
  * cli 在表中为「最低」；heartbeat 只比它高一级：每次只运行几 µs，
  * 自检或打印时 LED 节奏也不受 cli 影响，同时不会挡住以后加入的控制、估计等任务。
  */
@@ -21,6 +22,7 @@
 #include "motor.h"
 #include "spi1.h"
 #include "uart_tx.h"
+#include "vision_link.h"
 
 /** 心跳任务栈：只写 GPIO、不打印，256 个字（1 KB）绰绰有余 */
 #define HEARTBEAT_STACK_BYTES (256u * 4u)
@@ -57,4 +59,6 @@ void app_start(void)
     {
         Error_Handler();
     }
+    // MaixCAM2 链路任务（内部创建，失败同样停机）
+    vision_link_start();
 }

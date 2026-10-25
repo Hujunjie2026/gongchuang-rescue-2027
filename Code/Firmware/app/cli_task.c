@@ -26,6 +26,7 @@
 #include "time_us.h"
 #include "uart_loop.h"
 #include "uart_rx.h"
+#include "vision_link.h"
 
 /** 上电后等多久再做自检（ms）：要大于 nRF24L01+ 上电复位时间 TPOR 最大 100 ms
  *  （数据手册 §5.7 Table 14），多留 50 ms 给 GT-24 的供电爬升 */
@@ -58,6 +59,9 @@
 #define CLI_STR_(x) #x
 #define CLI_STR(x) CLI_STR_(x)
 
+/** vlink reset 后等 vision_link 任务执行清零的时间（ms）：它每 2 ms 一轮，留足余量 */
+#define CLI_VLINK_RESET_WAIT_MS 10u
+
 /** uart loop 命令允许的串口号范围：2 = USART2（MaixCAM2 链路），3 = USART3（PD8↔PD9 自环） */
 #define CLI_UART_LOOP_PORT_MIN 2
 #define CLI_UART_LOOP_PORT_MAX 3
@@ -76,6 +80,7 @@ static cli_result_t cmd_stop(int argc, char *argv[]);
 static cli_result_t cmd_enc(int argc, char *argv[]);
 static cli_result_t cmd_bat(int argc, char *argv[]);
 static cli_result_t cmd_uart(int argc, char *argv[]);
+static cli_result_t cmd_vlink(int argc, char *argv[]);
 static cli_result_t cmd_reboot(int argc, char *argv[]);
 
 /** 命令表（README §8）；min_args/max_args 不含命令名本身，参数个数由 cli_dispatch 先行检查。
@@ -95,6 +100,7 @@ static const cli_cmd_t commands[] = {
      "encoder total counts since power-up and rpm over " CLI_STR(CLI_ENC_WINDOW_MS) " ms"},
     {"bat", 0, 0, cmd_bat, "battery voltage (D157B divider VIN/11 on PC0)"},
     {"uart", 4, 4, cmd_uart, "uart loop <2|3> <bytes> <rounds>  CRC packet stress test (see T12)"},
+    {"vlink", 0, 1, cmd_vlink, "vlink [on|off|reset]  MaixCAM2 link stats (USART2, see T12-B)"},
     {"reboot", 0, 1, cmd_reboot, "reboot [boot]  software reset; 'boot' enters system bootloader"},
 };
 static const size_t command_count = sizeof commands / sizeof commands[0];
@@ -377,6 +383,12 @@ static cli_result_t cmd_uart(int argc, char *argv[])
 
     // 命令里的串口号就是 USARTx 的 x；只开放 2（MaixCAM2 链路）和 3（PD8↔PD9 自环）
     uart_port_t port = (port_no == CLI_UART_LOOP_PORT_MIN) ? UART_PORT_2 : UART_PORT_3;
+    // USART2 的流缓冲区只能有一个读者：vision_link 开着时拒绝，避免两边互相抢数据
+    if (port == UART_PORT_2 && vision_link_is_enabled())
+    {
+        log_printf("uart loop 2: vision link owns USART2, run 'vlink off' first\r\n");
+        return CLI_ERR_HANDLER;
+    }
     uart_loop_report_t r;
     if (!uart_loop_run(port, (uint32_t)bytes, (uint32_t)rounds, &r))
     {
@@ -402,6 +414,67 @@ static cli_result_t cmd_uart(int argc, char *argv[])
         log_printf("uart loop self lost_bytes=%" PRIu32 " errors=%" PRIu32 "\r\n",
                    r.tx_bytes - r.rx.good_bytes, errors);
     }
+    return CLI_OK;
+}
+
+/**
+ * @brief vlink [on|off|reset]：MaixCAM2 链路的统计；带参数时打开、关闭链路或清零统计。
+ * @param argc 1 或 2（cli_dispatch 已检查）
+ * @param argv argv[1] 可选："on"、"off"、"reset"
+ * @return 参数合法返回 CLI_OK，否则打印用法并返回 CLI_ERR_HANDLER
+ *
+ * 统计打印成几行 key=value（Code/Tools/maix_sim.py 按名字解析，改名要同步改脚本）。
+ * 在命令行任务里由 cli_dispatch 调用，不能在中断里调用。
+ */
+static cli_result_t cmd_vlink(int argc, char *argv[])
+{
+    // 带参数：先执行动作，再照常打印统计
+    if (argc == 2)
+    {
+        if (strcmp(argv[1], "on") == 0)
+        {
+            vision_link_enable(true);
+        }
+        else if (strcmp(argv[1], "off") == 0)
+        {
+            vision_link_enable(false);
+        }
+        else if (strcmp(argv[1], "reset") == 0)
+        {
+            vision_link_reset_stats();
+            // 清零在 vision_link 任务的下一轮循环里执行（约 2 ms），等它一下再打印
+            osDelay(CLI_VLINK_RESET_WAIT_MS);
+        }
+        else
+        {
+            log_printf("usage: vlink [on|off|reset]\r\n");
+            return CLI_ERR_HANDLER;
+        }
+    }
+
+    vision_link_stats_t s;
+    vision_link_get_stats(&s);
+    log_printf("vlink state enabled=%d online=%d offline_events=%" PRIu32 "\r\n", (int)s.enabled,
+               (int)s.online, s.offline_events);
+    log_printf("vlink frames good=%" PRIu32 " crc_err=%" PRIu32 " ver_err=%" PRIu32 " lost=%" PRIu32
+               " skipped=%" PRIu32 " unknown=%" PRIu32 " len_mismatch=%" PRIu32 "\r\n",
+               s.frame.good_frames, s.frame.crc_errors, s.frame.ver_errors, s.frame.lost_frames,
+               s.frame.skipped_bytes, s.unknown_ids, s.len_mismatch);
+    // rx_by_type 的下标 = msg_id − STATUS（vision_link.h）
+    log_printf("vlink rx status=%" PRIu32 " resp=%" PRIu32 " targets=%" PRIu32 " opponent=%" PRIu32
+               " landmarks=%" PRIu32 " claw=%" PRIu32 "\r\n",
+               s.rx_by_type[MAIX_MSG_STATUS - MAIX_MSG_STATUS],
+               s.rx_by_type[MAIX_MSG_TIME_SYNC_RESP - MAIX_MSG_STATUS],
+               s.rx_by_type[MAIX_MSG_TARGETS - MAIX_MSG_STATUS],
+               s.rx_by_type[MAIX_MSG_OPPONENT - MAIX_MSG_STATUS],
+               s.rx_by_type[MAIX_MSG_LANDMARKS - MAIX_MSG_STATUS],
+               s.rx_by_type[MAIX_MSG_CLAW_CHECK - MAIX_MSG_STATUS]);
+    log_printf("vlink tx frames=%" PRIu32 " fail=%" PRIu32 "\r\n", s.tx_frames, s.tx_fail);
+    log_printf("vlink sync accepted=%" PRIu32 " rejected=%" PRIu32 " rtt_last=%" PRIu32
+               " rtt_min=%" PRIu32 " rtt_avg=%" PRIu32 " rtt_max=%" PRIu32 " offset_valid=%d"
+               " offset_us=%" PRId32 "\r\n",
+               s.sync_accepted, s.sync_rejected, s.rtt_last_us, s.rtt_min_us, s.rtt_avg_us,
+               s.rtt_max_us, (int)s.offset_valid, s.offset_us);
     return CLI_OK;
 }
 
@@ -450,7 +523,7 @@ static void on_line(char *line, void *ctx)
     (void)ctx;
     // 安全红线（AGENTS.md）：比赛模式（一键启动后）固件必须拒绝一切人工控制指令，只允许遥测输出——赛题禁止遥控。
     // 目前固件还没有比赛模式，只有调试模式，所以这里全部放行。
-    // TODO(胡珺杰): 比赛模式实现后，在分发之前拦截：motor、stop、led、reboot、uart 等控制类命令一律拒绝执行并提示，
+    // TODO(胡珺杰): 比赛模式实现后，在分发之前拦截：motor、stop、led、reboot、uart、vlink on/off/reset 等控制类命令一律拒绝执行并提示，
     //   只放行 help、ver、uptime、enc、bat 这类只读命令；拦截逻辑写成纯函数并加电脑端测试
     cli_result_t res = cli_dispatch(commands, command_count, line);
 

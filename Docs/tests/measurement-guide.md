@@ -201,7 +201,7 @@
 包格式见 `Code/Firmware/protocol/loop_pkt.h`（`5A A5 | seq | len | payload | CRC-16/CCITT-FALSE`）。两边各自发包、各自校验：丢字节数 = 发出字节 − 对方 CRC 正确收到的字节；错误数 = CRC 错 + 驱动层 ORE/FE/NE。
 
 **步骤**
-1. USART2：`python Code/Tools/uart_loop.py --cli COM3 --data COM5 --bytes 200 --rounds 5000`（每个方向 1 035 000 字节）。
+1. USART2：先在命令行发 `vlink off`（vision_link 任务是 USART2 的唯一读者，开着时 `uart loop 2` 会被拒绝），再运行 `python Code/Tools/uart_loop.py --cli COM3 --data COM5 --bytes 200 --rounds 5000`（每个方向 1 035 000 字节），测完 `vlink on`。2026-10-26 在 `vlink off` 之后复测一次，结果同下表（零丢失、零错误）。
 2. USART3 自环：在命令行发 `uart loop 3 200 1000`。
 
 **判定**：两个方向丢字节 0、CRC 错 0、驱动层错误 0、流缓冲区溢出 0。
@@ -223,4 +223,22 @@ USART1 命令行回归（多实例改造后）：全部命令正常；一次连�
 - 主控侧用时比线速长，是因为测试程序单任务「发一包 → 取一次接收」交替进行；接收没有任何丢失，说明 4 KB 流缓冲区足够。
 - USART3 207 000 字节用时 18.7 s，约 110 kbit/s，为 115200 线速的 96%。
 
-### B. 协议层（第 4 项完成后填写）
+### B. 协议层：`maix_sim.py`（电脑扮演 MaixCAM2，按协议 v0.2 收发全部消息）
+
+主控 vision_link 任务发 HEARTBEAT 10 Hz、TIME_SYNC_REQ 1 Hz、POSE 50 Hz；电脑用 `Code/Vision/link`（视觉端 Python 实现）发 STATUS 10 Hz、TARGETS 30 Hz（3 个目标）、OPPONENT 30 Hz、LANDMARKS 10 Hz（2 个地标）、CLAW_CHECK 20 Hz，收到 TIME_SYNC_REQ 立即回 TIME_SYNC_RESP。丢帧按协议 seq 统计；往返延迟由主控按时间同步测；时钟漂移 = 两次读到的偏移之差 ÷ 时间间隔。
+
+**步骤**：`python Code/Tools/maix_sim.py --cli COM3 --data COM5 --seconds 60`（主控先 `vlink on`，脚本会自动发）。
+
+**判定**：两个方向丢帧 0、CRC/版本/未知/长度错误 0；时间同步样本全部被接受（RTT ≤ 20 ms）。
+
+| 日期 | 时长 | 视觉→主控 帧 / 丢 / 错 | 主控→视觉 帧 / 丢 / 错 | RTT 最小 / 平均 / 最大 | 时钟速率差（电脑 − 主控） | 结论 |
+|---|---|---|---|---|---|---|
+| 2026-10-26 | 15 s | 1516 / 0 / 0 | 938 / 0 / 0 | 1434 / 1514 / 1644 µs | −52.2 ppm（10.3 s 内 −538 µs） | PASS |
+| 2026-10-26 | 60 s | 6060 / 0 / 0 | 3682 / 0 / 0 | 1368 / 1601 / 2399 µs | **−53.2 ppm**（55.3 s 内 −2941 µs） | PASS |
+| 2026-10-26 | 60 s（代码审查修正后复测，判定加严：主控发出数 ≤ 电脑收到数、同步样本零丢弃） | 6060 / 0 / 0 | 3701 / 0 / 0 | 1386 / 1525 / 2519 µs | −51.9 ppm（55.3 s 内 −2872 µs） | PASS |
+
+说明：
+- 主控→视觉的帧数比主控统计的发送数多 2–3 帧，是因为读主控统计之后主控还在继续发；按 seq 统计没有丢帧。
+- RTT 约 1.6 ms 中，线上传输（请求 13 B + 应答 17 B，921600 bps）只占约 0.33 ms，其余是电脑 USB 串口驱动的收发延迟和主控 2 ms 轮询粒度；真 MaixCAM2 经同一个 CH342 时延迟构成会不同，**待实测**。
+- −53 ppm 是电脑时钟与主控 8 MHz 晶振的速率差之和，不能单独归给某一边；它说明偏移必须持续跟踪（1 s 同步一次时两次之间只漂约 53 µs，远小于视觉帧间隔）。
+- 还没有在真正的 MaixCAM2 上运行，**待视觉队员接入后复测**。
