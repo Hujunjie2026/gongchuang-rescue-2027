@@ -211,6 +211,9 @@ python Code/Tools/flash.py --port COM3 --no-build
 | rts=True → 释放 | 复位进应用，3/3 |
 | dtr=True → 释放 | 不复位 |
 | 打开串口时 dtr=False、rts=False（空闲） | 不复位，BOOT0 为低 |
+| `STM32_Programmer_CLI -c … rts=high dtr=low`（已在 Bootloader 中） | 连接失败（板子被复位）；`low/low`、`high/high`、`rts=low dtr=high`、不传都能连接（2026-10-26，各 1 次） |
+
+`flash.py` 调用 CLI 时显式传 `rts=low dtr=low`（参数名出自 `STM32_Programmer_CLI --help` v2.23.0 的「UART port optional parameters」），等同上表的空闲状态，不依赖 CLI 默认值。
 
 即「rts 有效、dtr 无效」时复位，复位释放时 dtr 有效则进 Bootloader，与上面的推导**正好两路都反、且 DTR/RTS 互换**。原因未确认（板子版本与原理图不同，或驱动行为，厂家文档也提到 CH340 驱动会影响 DTR/RTS），要用万用表量 CH340 13、14 脚才能定论。所以 DTR/RTS 只作备用路线；队友电脑上备用路线失效时，用主路或下面的手动方法。
 
@@ -222,7 +225,7 @@ python Code/Tools/flash.py --port COM3 --no-build
 2. 按一下板子上的 **复位键**（或者重新上电），芯片就进入串口下载模式。
 3. 烧录工具二选一：
    - **STM32CubeProgrammer（官方，支持命令行，Claude Code 可以直接调用）**：
-     `STM32_Programmer_CLI -c port=COM5 br=115200 -w build/Debug/Firmware.hex -v`（COM 号以设备管理器里显示的为准）
+     `STM32_Programmer_CLI -c port=COM5 br=115200 rts=low dtr=low -w build/Debug/Firmware.hex -v`（COM 号以设备管理器里显示的为准）
    - **FlyMcu**（厂家示例用的工具）：选中 hex 文件，下拉框选 **「不使用 RTS 和 DTR」**，波特率 115200（失败就调低），点「开始编程」。
 4. 烧完后**拔掉 BOOT0 的杜邦线**（板上 BOOT0 有下拉，拔掉即为低电平），**拔线之后**再按一次复位，程序开始运行，LED0 以 1 Hz 闪烁。
    - 复位后 LED0 不闪、串口也没有输出：多半是复位那一刻 BOOT0 还是高电平，芯片又进了 Bootloader（2026-10-25 实测踩过）。确认线已经完全断开，或者干脆把 BOOT0 接到 GND，再按复位。

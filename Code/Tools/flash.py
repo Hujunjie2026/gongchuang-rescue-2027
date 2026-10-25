@@ -69,6 +69,16 @@ DTR_RTS_STEP_S = 0.1
 # 115200 是本机实测能稳定烧录的波特率（README §7 曾在 57600 下也成功）
 PROG_BAUD = 115200
 
+# STM32_Programmer_CLI 打开串口时的 RTS/DTR 状态。参数名与取值出自 STM32_Programmer_CLI --help
+# （v2.23.0「UART port optional parameters」：「rts=<status> : low or high」「dtr=<status> : low or high」）。
+# 不显式给出时 CLI 用它自己的默认值，换版本可能变化；这里固定为 low/low。
+# 2026-10-26 本机实测（先 reboot boot 进 Bootloader，再用 CLI 连接 + Go，五种组合各一次）：
+#   不传 / low,low / high,high / rts=low,dtr=high：连接成功；rts=high,dtr=low：连接失败（板子被复位）。
+# 即 CLI 的 high 对应 pyserial 的 True（信号有效）；low/low 等同上面的空闲状态 (dtr, rts) = (False, False)，
+# 不复位、BOOT0 低。注意这里的 low/high 是 CLI 的逻辑取值，与引脚电平的对应关系同上，仍「待核实」
+PROG_RTS = "low"
+PROG_DTR = "low"
+
 # 启动后读日志的时间（秒）：启动信息 + 150 ms 等待 + 自检约 15 ms，不到 0.5 s 就打印完；
 # 取 2.5 s，留出 Go 之后应用自复位一次、以及 Windows 重新打开串口的时间
 BOOT_LOG_S = 2.5
@@ -242,7 +252,7 @@ def program(cli: Path, port: str, hex_path: Path) -> bool:
     Returns:
         CLI 退出码为 0 返回 True。
     """
-    cmd = [str(cli), "-c", f"port={port}", f"br={PROG_BAUD}",
+    cmd = [str(cli), "-c", f"port={port}", f"br={PROG_BAUD}", f"rts={PROG_RTS}", f"dtr={PROG_DTR}",
            "-w", str(hex_path), "-v", "-g", APP_START_ADDR]
     print("[flash] " + " ".join(cmd), flush=True)
     return subprocess.run(cmd).returncode == 0
