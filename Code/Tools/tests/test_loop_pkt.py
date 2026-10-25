@@ -133,3 +133,7 @@ def test_seq_gap_and_wraparound() -> None:
     rx = LoopRx()
     collect(rx, *(encode(s, b"s") for s in (65534, 65535, 1)))
     assert rx.stats.lost_pkts == 1
+    # 旧包（差 ≥ 32768）之后再来正常包：不计丢包，也不把期望序号拉回
+    rx = LoopRx()
+    collect(rx, *(encode(s, b"s") for s in (100, 101, 50, 102)))
+    assert rx.stats.lost_pkts == 0

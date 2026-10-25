@@ -246,6 +246,17 @@ static void test_seq_wraparound(void)
 }
 
 /**
+ * @brief 旧包之后再来正常包：100、101、50、102 → 50 是旧包（差 ≥ 32768），不计丢包、也不把期望序号拉回 51；
+ *        102 紧跟 101，丢包为 0。
+ */
+static void test_seq_old_packet_does_not_reset_expectation(void)
+{
+    const uint16_t seqs[] = {100, 101, 50, 102};
+    feed_seqs(seqs, 4);
+    TEST_ASSERT_EQUAL_UINT32(0, rx.stats.lost_pkts);
+}
+
+/**
  * @brief 测试入口：依次运行本文件的全部测试。
  * @return 失败的测试个数，0 表示全部通过（ctest 据此判定）
  */
@@ -262,5 +273,6 @@ int main(void)
     RUN_TEST(test_parse_oversize_len_resyncs);
     RUN_TEST(test_seq_gap_counts_lost);
     RUN_TEST(test_seq_wraparound);
+    RUN_TEST(test_seq_old_packet_does_not_reset_expectation);
     return UNITY_END();
 }

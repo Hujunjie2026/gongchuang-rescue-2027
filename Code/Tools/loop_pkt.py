@@ -154,8 +154,11 @@ class LoopRx:
         Args:
             seq: 刚收到的好包的序号。
         """
-        if self._next_seq is not None:
-            gap = (seq - self._next_seq) % SEQ_MOD
-            if gap < SEQ_HALF:
-                self.stats.lost_pkts += gap
-        self._next_seq = (seq + 1) % SEQ_MOD
+        if self._next_seq is None:
+            self._next_seq = (seq + 1) % SEQ_MOD
+            return
+        gap = (seq - self._next_seq) % SEQ_MOD
+        # 旧包（差 ≥ 半量程）既不计丢包，也不更新期望序号
+        if gap < SEQ_HALF:
+            self.stats.lost_pkts += gap
+            self._next_seq = (seq + 1) % SEQ_MOD

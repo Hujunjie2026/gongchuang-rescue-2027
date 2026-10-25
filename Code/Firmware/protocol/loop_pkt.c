@@ -75,16 +75,17 @@ static bool check_packet(loop_rx_t *rx, size_t len, loop_rx_cb_t cb, void *ctx)
                               ((uint16_t)rx->buf[LOOP_PKT_OFF_SEQ + 1u] << 8));
     // 丢包推算：与期望序号的差按 16 位无符号相减，65535 → 0 的回绕自动正确。
     // 差 ≥ 32768 视为重复或乱序的旧包（回环测试里不该出现），不当成丢了几万包
-    if (rx->have_seq)
+    // 旧包既不计丢包，也不更新期望序号，否则下一个正常包会被误算出一大段「丢包」
+    uint16_t gap = (uint16_t)(seq - rx->next_seq);
+    if (!rx->have_seq || gap < LOOP_SEQ_HALF_RANGE)
     {
-        uint16_t gap = (uint16_t)(seq - rx->next_seq);
-        if (gap < LOOP_SEQ_HALF_RANGE)
+        if (rx->have_seq)
         {
             rx->stats.lost_pkts += gap;
         }
+        rx->have_seq = true;
+        rx->next_seq = (uint16_t)(seq + 1u);
     }
-    rx->have_seq = true;
-    rx->next_seq = (uint16_t)(seq + 1u);
     rx->stats.good_pkts++;
     rx->stats.good_bytes += (uint32_t)(len + LOOP_PKT_OVERHEAD);
     if (cb != NULL)
