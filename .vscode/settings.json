@@ -7,5 +7,13 @@
   "[c]": { "editor.defaultFormatter": "xaver.clang-format" },
   "git.autofetch": true,
   "git.pullBeforeCheckout": true,
-  "git.rebaseWhenSync": true
+  "git.rebaseWhenSync": true,
+  "cmake.sourceDirectory": "${workspaceFolder}/Code/Firmware",
+  "cmake.cmakePath": "cube-cmake",
+  "cmake.configureArgs": [
+    "-DCMAKE_COMMAND=cube-cmake"
+  ],
+  "cmake.preferredGenerators": [
+    "Ninja"
+  ]
 }
