@@ -246,6 +246,16 @@ SECTIONS
   PROVIDE( __bss_start = __tbss_start );
   PROVIDE( __bss_size = __bss_end - __bss_start );
 
+  /* 我方添加：.noinit 段，软件复位后内容保持（启动代码既不拷贝也不清零），
+     目前用于 Bootloader 请求标志（bsp/sysboot.c）。NOLOAD = 不占 Flash、不初始化。
+     本文件由 CubeMX 生成且没有 USER CODE 区：每次重新生成后检查这一段还在（README §1.7） */
+  .noinit (NOLOAD) : ALIGN(4)
+  {
+    *(.noinit)
+    *(.noinit*)
+    . = ALIGN(4);
+  } >RAM
+
   /* User_heap_stack section, used to check that there is enough RAM left */
   ._user_heap_stack (NOLOAD) :
   {

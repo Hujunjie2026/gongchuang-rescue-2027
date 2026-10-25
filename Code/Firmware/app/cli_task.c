@@ -22,6 +22,7 @@
 #include "motor.h"
 #include "nrf24.h"
 #include "selftest.h"
+#include "sysboot.h"
 #include "time_us.h"
 #include "uart_rx.h"
 
@@ -56,6 +57,10 @@
 #define CLI_STR_(x) #x
 #define CLI_STR(x) CLI_STR_(x)
 
+/** reboot 前等待串口把提示发完的时间，单位 ms：最长的提示（"rebooting into system bootloader" 加回车换行）
+ *  34 字节，115200 bps（每字节 10 位）约 3 ms 发完；DMA 发送队列里可能还排着别的输出，留到 50 ms */
+#define CLI_REBOOT_DRAIN_MS 50u
+
 static cli_result_t cmd_help(int argc, char *argv[]);
 static cli_result_t cmd_ver(int argc, char *argv[]);
 static cli_result_t cmd_uptime(int argc, char *argv[]);
@@ -65,6 +70,7 @@ static cli_result_t cmd_motor(int argc, char *argv[]);
 static cli_result_t cmd_stop(int argc, char *argv[]);
 static cli_result_t cmd_enc(int argc, char *argv[]);
 static cli_result_t cmd_bat(int argc, char *argv[]);
+static cli_result_t cmd_reboot(int argc, char *argv[]);
 
 /** 命令表（README §8）；min_args/max_args 不含命令名本身，参数个数由 cli_dispatch 先行检查。
  *  motor / stop / enc / bat 只供台架调试（README §8、Docs/tests/measurement-guide.md T10） */
@@ -81,6 +87,7 @@ static const cli_cmd_t commands[] = {
     {"stop", 0, 0, cmd_stop, "stop both motors now (coast)"},
     {"enc", 0, 0, cmd_enc, "encoder total counts since power-up and rpm over " CLI_STR(CLI_ENC_WINDOW_MS) " ms"},
     {"bat", 0, 0, cmd_bat, "battery voltage (D157B divider VIN/11 on PC0)"},
+    {"reboot", 0, 1, cmd_reboot, "reboot [boot]  software reset; 'boot' enters system bootloader"},
 };
 static const size_t command_count = sizeof commands / sizeof commands[0];
 
@@ -335,6 +342,39 @@ static cli_result_t cmd_bat(int argc, char *argv[])
 }
 
 /**
+ * @brief reboot [boot]：软件复位；带 boot 参数时进入系统存储器 Bootloader，供 Code/Tools/flash.py 免接 BOOT0 烧录。
+ * @param argc 1 或 2（cli_dispatch 已检查）
+ * @param argv argv[1] 可选，只接受 "boot"
+ * @return 参数非法时返回 CLI_ERR_HANDLER；合法时不返回（芯片复位）
+ *
+ * 复位前先停电机（复位期间 TIM1 输出浮空，AT8236 下拉也会让电机滑行，这里显式停一次更明确），
+ * 再等串口把提示发完。在命令行任务里由 cli_dispatch 调用，不能在中断里调用。
+ */
+static cli_result_t cmd_reboot(int argc, char *argv[])
+{
+    bool to_boot = false;
+    if (argc == 2)
+    {
+        if (strcmp(argv[1], "boot") != 0)
+        {
+            log_printf("usage: reboot [boot]\r\n");
+            return CLI_ERR_HANDLER;
+        }
+        to_boot = true;
+    }
+
+    motor_stop_all();
+    // 提示里的 "bootloader" 是 flash.py 判断命令已被执行的依据，改文字时要同步改脚本
+    log_printf(to_boot ? "rebooting into system bootloader\r\n" : "rebooting\r\n");
+    osDelay(CLI_REBOOT_DRAIN_MS);
+    if (to_boot)
+    {
+        sysboot_enter_bootloader();
+    }
+    sysboot_reset();
+}
+
+/**
  * @brief 行组装器的回调：执行一行命令，并对解析错误给出提示。
  * @param line 一行命令（会被 cli_dispatch 原地修改）
  * @param ctx  未用（line_asm 的通用回调参数）
@@ -346,7 +386,7 @@ static void on_line(char *line, void *ctx)
     (void)ctx;
     // 安全红线（AGENTS.md）：比赛模式（一键启动后）固件必须拒绝一切人工控制指令，只允许遥测输出——赛题禁止遥控。
     // 目前固件还没有比赛模式，只有调试模式，所以这里全部放行。
-    // TODO(胡珺杰): 比赛模式实现后，在分发之前拦截：motor、stop、led 等控制类命令一律拒绝执行并提示，
+    // TODO(胡珺杰): 比赛模式实现后，在分发之前拦截：motor、stop、led、reboot 等控制类命令一律拒绝执行并提示，
     //   只放行 help、ver、uptime、enc、bat 这类只读命令；拦截逻辑写成纯函数并加电脑端测试
     cli_result_t res = cli_dispatch(commands, command_count, line);
 

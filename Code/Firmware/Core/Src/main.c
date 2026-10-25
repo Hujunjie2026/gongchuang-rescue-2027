@@ -30,6 +30,7 @@
 /* USER CODE BEGIN Includes */
 #include "encoder.h"
 #include "motor.h"
+#include "sysboot.h"
 #include "time_us.h"
 /* USER CODE END Includes */
 
@@ -74,7 +75,9 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-
+  // 必须是第一句：在任何外设和 IWDG 初始化之前处理「进 Bootloader」请求，以及 Bootloader Go 之后的重新复位
+  // （bsp/sysboot.h）
+  sysboot_early();
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/

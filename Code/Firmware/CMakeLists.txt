@@ -50,6 +50,7 @@ set(FW_USER_SOURCES
     app/selftest.c
     bsp/log.c
     bsp/spi1.c
+    bsp/sysboot.c
     bsp/time_us.c
     bsp/uart_cb.c
     bsp/uart_rx.c
