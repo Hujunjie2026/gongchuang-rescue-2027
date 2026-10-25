@@ -48,12 +48,15 @@ set(FW_USER_SOURCES
     app/cli_task.c
     app/heartbeat.c
     app/selftest.c
+    app/uart_loop.c
     bsp/log.c
     bsp/spi1.c
     bsp/sysboot.c
     bsp/time_us.c
     bsp/uart_cb.c
+    bsp/uart_port.c
     bsp/uart_rx.c
+    bsp/uart_tx.c
     devices/battery.c
     devices/battery_calc.c
     devices/encoder.c
@@ -63,7 +66,9 @@ set(FW_USER_SOURCES
     devices/nrf24.c
     devices/w25q16.c
     protocol/cli.c
+    protocol/crc16.c
     protocol/line_asm.c
+    protocol/loop_pkt.c
 )
 
 # Add sources to executable

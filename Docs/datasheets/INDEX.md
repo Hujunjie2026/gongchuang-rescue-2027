@@ -68,7 +68,7 @@
 | 器件 | 关键参数 | 来源 |
 |---|---|---|
 | **MaixCAM2** | 供电：**USB-C 或 5V 引脚，3.7–5 V**；仅用电池时为 3.7–4.2 V（官方引脚图 v1.0）。USB-C（USB 2.0）支持 Device 和 Host 模式，支持 USB 摄像头。PMOD 引出 UART0–4、I²C、SPI。NPU 3.2 TOPS@INT8。功耗**未公布** | [官方引脚图](https://github.com/sipeed/sipeed_wiki/blob/main/docs/hardware/zh/maixcam/maixcam2.md)（maixcam2_pins.jpg）|
-| **MIXHUB Lite** | 3 个下行 USB 口，每口独立限流 1 A；**2 个 9 线串口**（A/B），电平由 VO 跳线设定（1.5–5 V）；橙色供电口建议 5V ≥2 A；有防倒灌，供电口的电流不会流向上行口；串口的 5V 引脚是 USB 5V 的**输出** | 本地 `元器件资料/MIXHUB Lite USB HUB扩展器/README.txt` 及图片 |
+| **MIXHUB Lite** | 3 个下行 USB 口，每口独立限流 1 A；**2 个 9 线串口**（A/B），电平由 VO 跳线设定（1.5–5 V）；橙色供电口建议 5V ≥2 A；有防倒灌，供电口的电流不会流向上行口；串口的 5V 引脚是 USB 5V 的**输出**；串口芯片为 WCH **CH342** 双串口（USB VID:PID 1A86:55D2，Windows 显示 USB-Enhanced-SERIAL-A/B），921600 双向零差错 | 本地 `元器件资料/MIXHUB Lite USB HUB扩展器/README.txt` 及图片；芯片型号与 921600：2026-10-25 实测（[`../tests/measurement-guide.md`](../tests/measurement-guide.md) T12-A） |
 | **GT-24**（nRF24L01P+PA+LNA） | 供电 3.0–3.6 V（**>3.6 V 永久损坏**），要求供电能力 >250 mA；发射峰值约 115 mA；SPI 最高 10 MHz；每包 1–32 字节；引脚编号 1 VCC、2 CE、3 CSN、4 SCK、5 MOSI、6 MISO、7 IRQ、8 GND（**和 J8 插座不同**） | 本地 `元器件资料/NRF24L01P+PA+LNA无线模块/` |
 | **USB_24RF Ver3.1**（PC 端） | nRF24L01+ 加 RFX2401C 功放（最大 22 dBm）；内部有协议转换 MCU 和 USB 转串口芯片；默认 115200；每次发送 1–128 字节；和普通 nRF24L01 模块通信时，帧的第 0 字节表示长度；用 AT 指令设置，掉电保存 | 商品详情页（用户提供）；**无线参数和分包方式待商家文档** |
 

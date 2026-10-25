@@ -20,6 +20,7 @@
 #include "main.h"
 #include "motor.h"
 #include "spi1.h"
+#include "uart_tx.h"
 
 /** 心跳任务栈：只写 GPIO、不打印，256 个字（1 KB）绰绰有余 */
 #define HEARTBEAT_STACK_BYTES (256u * 4u)
@@ -44,6 +45,7 @@ void app_start(void)
     // 先建共享资源的锁，再建会用到它们的任务
     log_init();
     spi1_init();
+    uart_tx_init();
 
     // 底盘外设：电机 PWM 启动后两路都是滑行（上电默认停止），编码器开始计数；自检不驱动电机
     motor_init();

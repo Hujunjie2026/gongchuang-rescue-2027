@@ -24,6 +24,7 @@
 #include "selftest.h"
 #include "sysboot.h"
 #include "time_us.h"
+#include "uart_loop.h"
 #include "uart_rx.h"
 
 /** 上电后等多久再做自检（ms）：要大于 nRF24L01+ 上电复位时间 TPOR 最大 100 ms
@@ -57,6 +58,10 @@
 #define CLI_STR_(x) #x
 #define CLI_STR(x) CLI_STR_(x)
 
+/** uart loop 命令允许的串口号范围：2 = USART2（MaixCAM2 链路），3 = USART3（PD8↔PD9 自环） */
+#define CLI_UART_LOOP_PORT_MIN 2
+#define CLI_UART_LOOP_PORT_MAX 3
+
 /** reboot 前等待串口把提示发完的时间，单位 ms：最长的提示（"rebooting into system bootloader" 加回车换行）
  *  34 字节，115200 bps（每字节 10 位）约 3 ms 发完；DMA 发送队列里可能还排着别的输出，留到 50 ms */
 #define CLI_REBOOT_DRAIN_MS 50u
@@ -70,6 +75,7 @@ static cli_result_t cmd_motor(int argc, char *argv[]);
 static cli_result_t cmd_stop(int argc, char *argv[]);
 static cli_result_t cmd_enc(int argc, char *argv[]);
 static cli_result_t cmd_bat(int argc, char *argv[]);
+static cli_result_t cmd_uart(int argc, char *argv[]);
 static cli_result_t cmd_reboot(int argc, char *argv[]);
 
 /** 命令表（README §8）；min_args/max_args 不含命令名本身，参数个数由 cli_dispatch 先行检查。
@@ -85,8 +91,10 @@ static const cli_cmd_t commands[] = {
      ".." CLI_STR(CLI_MOTOR_DUTY_MAX_PERMILLE) " permille, ms 1.." CLI_STR(CLI_MOTOR_MS_MAX)
      ", then auto stop"},
     {"stop", 0, 0, cmd_stop, "stop both motors now (coast)"},
-    {"enc", 0, 0, cmd_enc, "encoder total counts since power-up and rpm over " CLI_STR(CLI_ENC_WINDOW_MS) " ms"},
+    {"enc", 0, 0, cmd_enc,
+     "encoder total counts since power-up and rpm over " CLI_STR(CLI_ENC_WINDOW_MS) " ms"},
     {"bat", 0, 0, cmd_bat, "battery voltage (D157B divider VIN/11 on PC0)"},
+    {"uart", 4, 4, cmd_uart, "uart loop <2|3> <bytes> <rounds>  CRC packet stress test (see T12)"},
     {"reboot", 0, 1, cmd_reboot, "reboot [boot]  software reset; 'boot' enters system bootloader"},
 };
 static const size_t command_count = sizeof commands / sizeof commands[0];
@@ -342,6 +350,62 @@ static cli_result_t cmd_bat(int argc, char *argv[])
 }
 
 /**
+ * @brief uart loop <port> <bytes> <rounds>：串口收发压力测试，结果打印成一行 key=value（电脑端脚本解析）。
+ * @param argc 固定为 5（cli_dispatch 已检查）
+ * @param argv argv[1] 必须是 "loop"；argv[2] 串口号 "2" 或 "3"；argv[3] 每包负载 1..200 字节；
+ *             argv[4] 包数 1..UART_LOOP_MAX_ROUNDS
+ * @return 参数合法返回 CLI_OK（零丢包与否看打印的统计），否则打印用法并返回 CLI_ERR_HANDLER
+ *
+ * 在命令行任务里由 cli_dispatch 调用，不能在中断里调用；阻塞到测试结束（USART2 100 万字节约 12 s）。
+ * 测试协议、判定标准见 app/uart_loop.h 与 Docs/tests/measurement-guide.md T12（A 链路层）。
+ */
+static cli_result_t cmd_uart(int argc, char *argv[])
+{
+    (void)argc;
+    int32_t port_no;
+    int32_t bytes;
+    int32_t rounds;
+    if (strcmp(argv[1], "loop") != 0 ||
+        !cli_parse_i32(argv[2], CLI_UART_LOOP_PORT_MIN, CLI_UART_LOOP_PORT_MAX, &port_no) ||
+        !cli_parse_i32(argv[3], 1, LOOP_PKT_MAX_PAYLOAD, &bytes) ||
+        !cli_parse_i32(argv[4], 1, UART_LOOP_MAX_ROUNDS, &rounds))
+    {
+        log_printf("usage: uart loop <2|3> <bytes 1..%u> <rounds 1..%u>\r\n",
+                   (unsigned)LOOP_PKT_MAX_PAYLOAD, (unsigned)UART_LOOP_MAX_ROUNDS);
+        return CLI_ERR_HANDLER;
+    }
+
+    // 命令里的串口号就是 USARTx 的 x；只开放 2（MaixCAM2 链路）和 3（PD8↔PD9 自环）
+    uart_port_t port = (port_no == CLI_UART_LOOP_PORT_MIN) ? UART_PORT_2 : UART_PORT_3;
+    uart_loop_report_t r;
+    if (!uart_loop_run(port, (uint32_t)bytes, (uint32_t)rounds, &r))
+    {
+        log_printf("uart loop: port %" PRId32 " RX start failed\r\n", port_no);
+        return CLI_ERR_HANDLER;
+    }
+    // 一行 key=value，Code/Tools/uart_loop.py 按名字解析，改名要同步改脚本。
+    // rx_good = CRC 正确收到的字节；drv_rx = 驱动层 DMA 收到的全部字节（含坏包和垃圾）
+    log_printf("uart loop done port=%" PRId32 " tx_pkts=%" PRIu32 " tx_fail=%" PRIu32
+               " tx_bytes=%" PRIu32 " rx_pkts=%" PRIu32 " rx_good=%" PRIu32 "\r\n",
+               port_no, r.tx_pkts, r.tx_fail, r.tx_bytes, r.rx.good_pkts, r.rx.good_bytes);
+    log_printf("uart loop errs crc_err=%" PRIu32 " lost=%" PRIu32 " skipped=%" PRIu32
+               " drv_rx=%" PRIu32 " dropped=%" PRIu32 " ore=%" PRIu32 " fe=%" PRIu32
+               " ne=%" PRIu32 " ms=%" PRIu32 "\r\n",
+               r.rx.crc_errors, r.rx.lost_pkts, r.rx.skipped_bytes, r.uart_delta.rx_bytes,
+               r.uart_delta.dropped_bytes, r.uart_delta.err_ore, r.uart_delta.err_fe,
+               r.uart_delta.err_ne, r.elapsed_ms);
+    // 自环时发、收是同一条线：直接给出丢字节数（发出 − CRC 正确收到）和错误总数
+    if (port == UART_PORT_3)
+    {
+        uint32_t errors = r.rx.crc_errors + r.uart_delta.err_ore + r.uart_delta.err_fe +
+                          r.uart_delta.err_ne + r.tx_fail;
+        log_printf("uart loop self lost_bytes=%" PRIu32 " errors=%" PRIu32 "\r\n",
+                   r.tx_bytes - r.rx.good_bytes, errors);
+    }
+    return CLI_OK;
+}
+
+/**
  * @brief reboot [boot]：软件复位；带 boot 参数时进入系统存储器 Bootloader，供 Code/Tools/flash.py 免接 BOOT0 烧录。
  * @param argc 1 或 2（cli_dispatch 已检查）
  * @param argv argv[1] 可选，只接受 "boot"
@@ -386,7 +450,7 @@ static void on_line(char *line, void *ctx)
     (void)ctx;
     // 安全红线（AGENTS.md）：比赛模式（一键启动后）固件必须拒绝一切人工控制指令，只允许遥测输出——赛题禁止遥控。
     // 目前固件还没有比赛模式，只有调试模式，所以这里全部放行。
-    // TODO(胡珺杰): 比赛模式实现后，在分发之前拦截：motor、stop、led、reboot 等控制类命令一律拒绝执行并提示，
+    // TODO(胡珺杰): 比赛模式实现后，在分发之前拦截：motor、stop、led、reboot、uart 等控制类命令一律拒绝执行并提示，
     //   只放行 help、ver、uptime、enc、bat 这类只读命令；拦截逻辑写成纯函数并加电脑端测试
     cli_result_t res = cli_dispatch(commands, command_count, line);
 
@@ -420,7 +484,7 @@ void cli_task(void *argument)
 
     // 第 1 步：先启动接收，上电期间用户提前敲的命令不会丢
     line_asm_init(&line_asm);
-    bool rx_ok = uart_rx_start();
+    bool rx_ok = uart_rx_start(UART_PORT_1);
 
     // 第 2 步：启动信息。能看到这一行，就说明主控、时钟、USART1 TX DMA 和 FreeRTOS 调度都在工作
     log_printf("\r\n=== gongchuang-rescue firmware %s (built %s %s) ===\r\n", FW_VERSION, __DATE__,
@@ -444,7 +508,7 @@ void cli_task(void *argument)
     // 第 4 步：命令循环。没有数据时阻塞在流缓冲区上，不占 CPU
     for (;;)
     {
-        size_t n = uart_rx_read(chunk, sizeof chunk, UINT32_MAX);
+        size_t n = uart_rx_read(UART_PORT_1, chunk, sizeof chunk, UINT32_MAX);
         line_asm_feed(&line_asm, chunk, n, on_line, NULL);
     }
 }
