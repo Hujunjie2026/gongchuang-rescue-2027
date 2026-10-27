@@ -1,6 +1,6 @@
 """生成 nRF 链路消息的金标准向量 nrf_msgs.txt（C tests/test_nrf_msg.c 与 Python Code/Tools/tests/test_nrf_msg.py 共用）。
 
-按 Docs/protocols/nrf-link.md §3–§4 的字段表，用 struct 逐字段拼接（小端），CRC 用 binascii.crc_hqx
+按 Docs/protocols/nrf-link.md v0.3 §3–§4 的字段表，用 struct 逐字段拼接（小端），CRC 用 binascii.crc_hqx
 （即 CRC-16/CCITT-FALSE，初值 0xFFFF），不依赖任何协议实现，所以能独立检验 C 和 Python 两边。
 
 用法（只在协议改动时重新生成，生成结果入库）：python gen_nrf_vectors.py
@@ -17,26 +17,28 @@ HERE = Path(__file__).resolve().parent
 
 # 每条：(消息名, struct 格式, 字段值, 结尾补零字节数)
 MSGS: list[tuple[str, str, tuple[int, ...], int]] = [
-    ("TLM_STATE", "<IBIBHHH", (123456, 1, 65000, 0x03, 1000, 7, 2), 0),
-    ("TLM_STATE", "<IBIBHHH", (0xFFFFFFFF, 0, 0, 0, 0xFFFF, 0, 0xFFFF), 0),
-    ("TLM_POWER", "<HH", (11870, 0), 0),
+    # t_ms mode match_ms flags rx_frames rx_denied tx_fail vbat_mv v5_mv cmd_exec
+    ("TLM_STATE", "<IBIBHHHHHH", (123456, 1, 65000, 0x03, 1000, 7, 2, 11870, 0, 42), 0),
+    ("TLM_STATE", "<IBIBHHHHHH", (0xFFFFFFFF, 0, 0, 0, 0xFFFF, 0, 0xFFFF, 0, 0, 0xFFFF), 0),
+    ("CMD_ACK", "<HBB", (513, 0x21, 3), 0),
     ("PONG", "<HII", (513, 0xDEADBEEF, 42), 0),
-    ("PARAM_VALUE", "<HBi", (2, 0, 76), 0),
-    ("PARAM_VALUE", "<HBi", (0xFFFF, 1, -2147483648), 0),
+    ("PARAM_VALUE", "<HHBi", (9, 2, 0, 76), 0),
+    ("PARAM_VALUE", "<HHBi", (0xFFFF, 0xFFFF, 1, -2147483648), 0),
     ("TEST_BURST", "<II", (7, 1000000), 14),
     ("PING", "<HI", (65535, 123), 0),
-    ("PARAM_GET", "<H", (1,), 0),
-    ("PARAM_SET", "<Hi", (1, -50), 0),
-    ("CMD_DRIVE", "<hh", (300, -300), 0),
-    ("CMD_SERVO", "<h", (-4500,), 0),
-    ("CMD_MODE", "<B", (2,), 0),
+    ("PARAM_GET", "<HH", (100, 1), 0),
+    ("PARAM_SET", "<HHi", (101, 1, -50), 0),
+    ("CMD_DRIVE", "<Hhh", (65535, 300, -300), 0),
+    ("CMD_SERVO", "<Hh", (0, -4500), 0),
+    ("CMD_MODE", "<HB", (7, 2), 0),
 ]
 
-# 无线包示例：TLM_POWER(vbat=11870, v5=0) 用帧层（同 MaixCAM2 链路：AA 55 ver id seq len16 payload crc16）
-# 包成一帧，seq = 5，再放进 32 字节静态包：第 0 字节 = 帧长，其余补 0（nrf-link.md §2 实测）
-PKT_ID = 0x12
+# 无线包示例：CMD_ACK(seq=513, msg_id=0x21, status=3) 用帧层（同 MaixCAM2 链路：AA 55 ver id seq len16 payload crc16）
+# 包成一帧，帧序号 = 5，再放进 32 字节静态包：第 0 字节 = 帧长，其余补 0（nrf-link.md §2 实测）
+PKT_ID = 0x15
 PKT_SEQ = 5
-PKT_PAYLOAD = struct.pack("<HH", 11870, 0)
+PKT_FIELDS = (513, 0x21, 3)
+PKT_PAYLOAD = struct.pack("<HBB", *PKT_FIELDS)
 FRAME_VER = 0x01
 PKT_LEN = 32
 
@@ -63,7 +65,7 @@ def main() -> None:
     for name, fmt, vals, pad in MSGS:
         payload = struct.pack(fmt, *vals) + bytes(pad)
         lines.append(" ".join([name, *map(str, vals), payload.hex().upper()]))
-    lines.append(f"RADIO_PKT {PKT_ID} {PKT_SEQ} 11870 0 {radio_packet().hex().upper()}")
+    lines.append(" ".join(["RADIO_PKT", str(PKT_ID), str(PKT_SEQ), *map(str, PKT_FIELDS), radio_packet().hex().upper()]))
     (HERE / "nrf_msgs.txt").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 

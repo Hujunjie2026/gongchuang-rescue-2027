@@ -52,9 +52,10 @@ def test_vector_count() -> None:
 
 
 def test_radio_packet_rebuilt_from_frame_layer() -> None:
-    """TLM_POWER 经帧层编码后装进 32 字节包（第 0 字节 = 帧长，补 0），与向量一致。"""
-    name, (mid, seq, vbat, v5), pkt = load()[-1]
-    frame = encode_frame(mid, seq, nm.pack(nm.TLM_POWER, vbat, v5))
+    """CMD_ACK 经帧层编码后装进 32 字节包（第 0 字节 = 帧长，补 0），与向量一致。"""
+    name, (mid, seq, *fields), pkt = load()[-1]
+    assert mid == nm.CMD_ACK
+    frame = encode_frame(mid, seq, nm.pack(nm.CMD_ACK, *fields))
     built = bytes([len(frame)]) + frame
     built += bytes(32 - len(built))
     assert built == pkt
@@ -70,6 +71,6 @@ def test_unpack_rejects_wrong_length() -> None:
 
 def test_every_car_message_fits_one_packet() -> None:
     """车发出的每种消息加上 9 字节帧开销都不超过 31 字节（一帧一包，丢一包只丢一帧）。"""
-    for mid in (nm.TLM_STATE, nm.TLM_POWER, nm.PARAM_VALUE, nm.PONG, nm.TEST_BURST):
+    for mid in (nm.TLM_STATE, nm.CMD_ACK, nm.PARAM_VALUE, nm.PONG, nm.TEST_BURST):
         _, fmt, pad = nm.FORMATS[mid]
         assert len(nm.pack(mid, *([0] * len(fmt[1:])))) + 9 <= nm.PKT_DATA_MAX

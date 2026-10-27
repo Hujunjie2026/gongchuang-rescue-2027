@@ -10,6 +10,7 @@
 #include "cmsis_os.h"
 #include "log.h"
 #include "nrf24.h"
+#include "params.h"
 #include "safety_task.h"
 #include "telemetry.h"
 #include "time_us.h"
@@ -338,9 +339,10 @@ static cli_result_t sub_stats(void)
                (int)s.enabled, (int)s.radio_ok, s.rx_pkts, s.rx_bad_pkt, s.frame.good_frames,
                s.frame.crc_errors, s.frame.lost_frames, s.frame.skipped_bytes);
     log_printf("nrf msgs denied=%" PRIu32 " unknown=%" PRIu32 " bad_len=%" PRIu32 " ping=%" PRIu32
-               " param_get=%" PRIu32 " param_set=%" PRIu32 " cmd=%" PRIu32 "\r\n",
+               " param_get=%" PRIu32 " param_set=%" PRIu32 " cmd=%" PRIu32 " dup=%" PRIu32
+               " cmd_exec=%" PRIu32 " retries=%u\r\n",
                s.rx_denied, s.rx_unknown, s.rx_bad_len, s.rx_ping, s.rx_param_get, s.rx_param_set,
-               s.rx_cmd);
+               s.rx_cmd, s.rx_dup, s.cmd_exec, (unsigned)s.retries);
     log_printf("nrf tx frames=%" PRIu32 " fail=%" PRIu32 " burst_sent=%" PRIu32 " burst_ok=%" PRIu32
                " burst_ms=%" PRIu32 "\r\n",
                s.tx_frames, s.tx_fail, s.burst_sent, s.burst_ok, s.burst_ms);
@@ -410,6 +412,18 @@ cli_result_t nrf_cmd(int argc, char *argv[])
     if (strcmp(argv[1], "burst") == 0)
     {
         return sub_burst(argc, argv);
+    }
+    // arc <0..15>：改车端自动重发次数（E 项实测用，复位后恢复默认）
+    if (argc == 3 && strcmp(argv[1], "arc") == 0)
+    {
+        int32_t n;
+        if (!cli_parse_i32(argv[2], 0, 15, &n) || params_set(PARAM_NRF_RETRIES, n) != PARAMS_OK)
+        {
+            log_printf("usage: nrf arc <0..15>  (debug mode only)\r\n");
+            return CLI_ERR_HANDLER;
+        }
+        osDelay(NRF_BURST_EXTRA_WAIT_MS);
+        return sub_stats();
     }
     // 实验子命令直接操作射频：先拿所有权，telemetry 任务持有（链路开着）时拿不到就拒绝
     cli_result_t (*sub)(int, char *[]) = NULL;

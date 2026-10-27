@@ -24,6 +24,7 @@
  *   nrf on | off                          打开 / 关闭链路（telemetry 任务释放射频，实验命令要先 off）
  *   nrf reset                             清零链路统计
  *   nrf burst <ms>                        吞吐量测试：telemetry 任务连续发满长帧 ms 毫秒（1..10000）
+ *   nrf arc <0..15>                       改车端自动重发次数（= param set 4 <n>，只改内存；永久保存用 param save）
  *   nrf cfg <ch> <rate> <crc> <flags> <plen> <addr>
  *        ch 0..125；rate 250k|1m|2m；crc 1|2；flags 由 a（自动应答）d（动态包长）组成，都不要写 -；
  *        plen 静态包长 1..32；addr 10 位十六进制，按寄存器写入顺序（第一个字节先传，最低字节）

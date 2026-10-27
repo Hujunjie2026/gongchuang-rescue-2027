@@ -14,13 +14,19 @@
 #include "main.h"
 #include "nrf24.h"
 #include "nrf_msg.h"
+#include "params.h"
 #include "safety_task.h"
 #include "selftest.h"
 #include "time_us.h"
 #include "vision_link.h"
 
-/** 遥测周期（ms）：用户要求 20 Hz（system-design.md §10 范围 20–50 Hz） */
-#define TLM_PERIOD_MS 50u
+/** 遥测周期（ms），见 telemetry.h */
+#define TLM_PERIOD_MS TELEMETRY_PERIOD_MS
+/** 收到 PC 消息后暂停发遥测的时间（ms）：用户 E 项要求 50 ms。PC 等应答 30 ms、重发前再随机等 5–25 ms，
+ *  静默窗口覆盖了大部分重发时刻，车不在这时占用信道（nrf-link.md §5） */
+#define TLM_QUIET_MS 50u
+/** 车端自动重发次数上限（SETUP_RETR.ARC 4 位，nRF24L01+ 手册 Table 28） */
+#define TLM_RETRIES_MAX 15u
 /** 任务栈：只用到一个 256 字节的帧解析器（静态分配）和几个 32 字节缓冲，不打印日志；512 个字（2 KB） */
 #define TLM_STACK_BYTES (512u * 4u)
 /** 等一包发完的超时（ms）：最多 16 次发送 × (间隔 1 ms + 包长约 0.2 ms) ≈ 19 ms，留到 30 ms */
@@ -32,25 +38,20 @@
 /** 射频配置失败后隔多久重试（ms） */
 #define TLM_RETRY_MS 500u
 /** 关闭链路时等任务释放射频的上限（ms）：任务每轮最多等一个周期 50 ms，再加上一轮里的发送
- *  （遥测 2 帧 + 应答，每帧最长 TLM_TX_TIMEOUT_MS），500 ms 足够 */
+ *  （遥测 1 帧 + 应答，每帧最长 TLM_TX_TIMEOUT_MS），500 ms 足够 */
 #define TLM_OFF_WAIT_MS 500u
 /** 1 ms = 1000 µs */
 #define US_PER_MS 1000u
 
-/** 参数表（nrf-link.md §4）；本批都是只读，PARAM_SET 一律应答「未实现」 */
-#define PARAM_ID_TLM_PERIOD_MS 0x0001u /**< 遥测周期，ms */
-#define PARAM_ID_NRF_CHANNEL 0x0002u   /**< nRF 频道 */
-#define PARAM_ID_NRF_PA_LEVEL 0x0003u  /**< GT-24 芯片输出功率档 0..3 */
-
-/** 链路射频配置（T7 实测，见文件头） */
-static const nrf24_cfg_t link_cfg = {
-    .channel = 76,            // 2.476 GHz：RPD 扫描最干净、在 2.4835 GHz ISM 上限以内（T7）
+/** 链路射频配置（T7 实测，见文件头）；retries 可由 telemetry_set_retries 在运行时改（E 项实测） */
+static nrf24_cfg_t link_cfg = {
+    .channel = TELEMETRY_CHANNEL, // 2.476 GHz：RPD 扫描最干净、在 2.4835 GHz ISM 上限以内（T7）
     .rate = NRF24_RATE_2M,    // 收发器 AT? 回读 2 Mbps
     .crc_bytes = 2,           // 收发器 AT? 回读 16 位 CRC；8 位实测收不到
-    .pa_level = 1,            // 芯片 −12 dBm + GT-24 PA 约 20 dB ≈ +8 dBm：场边 5 m 够用，待 4 m 实测（T7）
+    .pa_level = TELEMETRY_PA_LEVEL, // 芯片 −12 dBm + GT-24 PA 约 20 dB ≈ +8 dBm：场边 5 m 够用，待 4 m 实测（T7）
     .addr = {0x11, 0x22, 0x33, 0x44, 0x55}, // 收发器显示顺序 = 寄存器写入顺序（实测反序收不到）
     .auto_ack = true,         // 收发器用 Enhanced ShockBurst；不开自动应答两个方向都收不到（实测）
-    .retries = 15,            // 收发器正在发 PC 的数据时收不到车的包；重发 5 次 × 0.5 ms 时
+    .retries = TELEMETRY_DEFAULT_RETRIES, // 运行时取参数 0x0004（params.h）；收发器正在发 PC 的数据时收不到车的包；重发 5 次 × 0.5 ms 时
     .retry_delay = 3,         // 有 7.5% 的 PING 丢失，15 次 × 1 ms（ARD = (3 + 1) × 250 µs）实测 0 丢失（T7）
     .dyn_payload = false,     // 收发器只认静态包长（实测开动态包长收不到）
     .payload_len = NRF_PKT_LEN,
@@ -72,6 +73,13 @@ static volatile bool radio_idle;
 /** 吞吐量测试请求（ms，0 = 无请求）和清零请求 */
 static volatile uint32_t burst_req_ms;
 static volatile bool reset_req;
+/** 改重发次数的请求（0..15；RETRIES_NO_REQ = 无请求），由任务执行 */
+#define RETRIES_NO_REQ 0xFFu
+static volatile uint8_t retries_req = RETRIES_NO_REQ;
+
+/** 任务私有：命令去重状态、静默窗口结束时刻（系统节拍） */
+static nrf_dedup_t dedup;
+static uint32_t quiet_until;
 
 static const osThreadAttr_t tlm_attr = {
     .name = "telemetry",
@@ -114,32 +122,6 @@ static bool send_msg(const nrf_msg_t *m)
 }
 
 /**
- * @brief 查参数表。
- * @param id    参数编号
- * @param value 输出：当前值
- * @return 有这个参数返回 true
- *
- * 纯函数，可重入。
- */
-static bool param_lookup(uint16_t id, int32_t *value)
-{
-    switch (id)
-    {
-        case PARAM_ID_TLM_PERIOD_MS:
-            *value = (int32_t)TLM_PERIOD_MS;
-            return true;
-        case PARAM_ID_NRF_CHANNEL:
-            *value = link_cfg.channel;
-            return true;
-        case PARAM_ID_NRF_PA_LEVEL:
-            *value = link_cfg.pa_level;
-            return true;
-        default:
-            return false;
-    }
-}
-
-/**
  * @brief 帧解析器的回调：上行消息统一经 nrf_msg_accept 把关，再按类型应答。
  * @param msg_id  消息编号
  * @param seq     PC 的发送序号（帧层已用它统计丢帧）
@@ -148,6 +130,7 @@ static bool param_lookup(uint16_t id, int32_t *value)
  * @param ctx     未用
  *
  * 只在本任务里（maix_rx_feed 内）调用；应答直接在这里发出。
+ * 带序号的命令先查重：同一序号重发时只把上次的应答再发一遍，不再执行（nrf-link.md §5）。
  */
 static void on_frame(uint8_t msg_id, uint8_t seq, const uint8_t *payload, size_t len, void *ctx)
 {
@@ -155,9 +138,10 @@ static void on_frame(uint8_t msg_id, uint8_t seq, const uint8_t *payload, size_t
     (void)ctx;
     nrf_msg_t in;
     nrf_msg_t out;
+    uint16_t cmd_seq = 0;
     memset(&out, 0, sizeof out);
 
-    // 唯一入口：比赛模式把关在解包之前（赛题禁止遥控，nrf-link.md §3）
+    // 唯一入口：比赛模式把关在解包之前（赛题禁止遥控，nrf-link.md §6）
     switch (nrf_msg_accept(safety_mode(), msg_id, payload, len, &in))
     {
         case NRF_RX_DENIED:
@@ -174,7 +158,19 @@ static void on_frame(uint8_t msg_id, uint8_t seq, const uint8_t *payload, size_t
             break;
     }
 
-    // 合法消息按类型处理
+    // PC 正在说话：静默一段时间，不发遥测（应答照发）
+    quiet_until = osKernelGetTickCount() + TLM_QUIET_MS;
+
+    // 带序号的命令：重复的只重发上次的应答
+    bool is_cmd = nrf_msg_cmd_seq(&in, &cmd_seq);
+    if (is_cmd && !nrf_dedup_is_new(&dedup, cmd_seq))
+    {
+        st.rx_dup++;
+        (void)send_msg(&dedup.reply);
+        return;
+    }
+
+    // 合法的新消息按类型处理
     switch (in.id)
     {
         case NRF_MSG_PING:
@@ -188,33 +184,41 @@ static void on_frame(uint8_t msg_id, uint8_t seq, const uint8_t *payload, size_t
         {
             st.rx_param_get++;
             int32_t v = 0;
-            bool known = param_lookup(in.u.param_get.id, &v);
+            bool known = params_get(in.u.param_get.id, &v);
             out.id = NRF_MSG_PARAM_VALUE;
-            out.u.param_value = (nrf_param_value_t){in.u.param_get.id,
+            out.u.param_value = (nrf_param_value_t){cmd_seq, in.u.param_get.id,
                                                     known ? NRF_PARAM_OK : NRF_PARAM_UNKNOWN,
                                                     known ? v : 0};
-            (void)send_msg(&out);
             break;
         }
         case NRF_MSG_PARAM_SET:
         {
-            // 本批不写参数（W25Q16 参数存储是后面的任务），只告诉 PC「未实现」或「没有这个参数」
+            // 改内存里的值（范围检查，立即生效）；永久保存要在命令行 `param save`。应答带回改后的当前值
             st.rx_param_set++;
             int32_t v = 0;
-            bool known = param_lookup(in.u.param_set.id, &v);
+            params_result_t r = params_set(in.u.param_set.id, in.u.param_set.value);
+            bool known = params_get(in.u.param_set.id, &v);
             out.id = NRF_MSG_PARAM_VALUE;
-            out.u.param_value = (nrf_param_value_t){
-                in.u.param_set.id, known ? NRF_PARAM_NOT_IMPL : NRF_PARAM_UNKNOWN, 0};
-            (void)send_msg(&out);
+            out.u.param_value = (nrf_param_value_t){cmd_seq, in.u.param_set.id, (uint8_t)r, known ? v : 0};
             break;
         }
         case NRF_MSG_CMD_DRIVE:
         case NRF_MSG_CMD_SERVO:
         case NRF_MSG_CMD_MODE:
         default:
-            // 本批不接执行器：只计数，证明调试模式下收得到、比赛模式下被丢弃（rx_denied）
+            // 本批不接执行器：只计数并确认「未实现」，证明调试模式下收得到、比赛模式下被丢弃（rx_denied）
             st.rx_cmd++;
+            out.id = NRF_MSG_CMD_ACK;
+            out.u.cmd_ack = (nrf_cmd_ack_t){cmd_seq, in.id, NRF_ACK_NOT_IMPL};
             break;
+    }
+
+    // 命令：记下序号和应答（重复时重发它），计一次执行，发应答
+    if (is_cmd)
+    {
+        st.cmd_exec++;
+        nrf_dedup_store(&dedup, cmd_seq, &out);
+        (void)send_msg(&out);
     }
 }
 
@@ -243,7 +247,7 @@ static void drain_rx(void)
 }
 
 /**
- * @brief 发一对遥测：TLM_STATE、TLM_POWER。
+ * @brief 发一包遥测 TLM_STATE（v0.3 起电压也在里面）。
  *
  * 只在本任务里调用。
  */
@@ -252,7 +256,8 @@ static void send_telemetry(void)
     nrf_msg_t m;
     memset(&m, 0, sizeof m);
 
-    // TLM_STATE：模式、比赛已用时间、状态标志、链路计数（16 位回绕）
+    // TLM_STATE：模式、比赛已用时间、状态标志、链路计数（16 位回绕）、电池电压
+    battery_reading_t b;
     uint32_t match_ms = 0;
     bool match = safety_match_elapsed_ms(&match_ms);
     vision_link_stats_t vs;
@@ -275,13 +280,10 @@ static void send_telemetry(void)
         .rx_frames = (uint16_t)prx.stats.good_frames,
         .rx_denied = (uint16_t)st.rx_denied,
         .tx_fail = (uint16_t)st.tx_fail,
+        .vbat_mv = battery_read(&b) ? (uint16_t)b.mv : 0u,
+        .v5_mv = 0u, // 5 V 还没有测量通道，填 0（nrf-link.md §3）
+        .cmd_exec = (uint16_t)st.cmd_exec,
     };
-    (void)send_msg(&m);
-
-    // TLM_POWER：电池电压；5 V 还没有测量通道，填 0（nrf-link.md §3）
-    battery_reading_t b;
-    m.id = NRF_MSG_TLM_POWER;
-    m.u.tlm_power = (nrf_tlm_power_t){battery_read(&b) ? (uint16_t)b.mv : 0u, 0u};
     (void)send_msg(&m);
 }
 
@@ -302,6 +304,8 @@ static void run_burst(uint32_t ms)
     // 进入比赛模式立即停止（台架测试不能延续到比赛中）；链路被关闭也立即停止（交出射频）
     while (osKernelGetTickCount() - t0 < ms && safety_mode() == MODE_DEBUG && enabled)
     {
+        // 吞吐量测试最长 10 s，超过看门狗时限，每包报到一次
+        safety_wdg_checkin(WDG_TASK_TELEMETRY);
         m.u.test_burst = (nrf_test_burst_t){st.burst_sent, time_us()};
         st.burst_sent++;
         st.burst_ok += send_msg(&m) ? 1u : 0u;
@@ -319,6 +323,7 @@ static void publish_stats(void)
     osMutexAcquire(stats_lock, osWaitForever);
     pub = st;
     pub.enabled = enabled;
+    pub.retries = link_cfg.retries;
     pub.frame = prx.stats;
     osMutexRelease(stats_lock);
 }
@@ -337,6 +342,7 @@ static void telemetry_task(void *argument)
     for (uint32_t w = 0; selftest_last_result() == SELFTEST_NOT_RUN && w < TLM_SELFTEST_WAIT_MS;
          w += TLM_POLL_MS)
     {
+        safety_wdg_checkin(WDG_TASK_TELEMETRY);
         osDelay(TLM_POLL_MS);
     }
 
@@ -344,6 +350,9 @@ static void telemetry_task(void *argument)
     uint32_t next_tlm = osKernelGetTickCount();
     for (;;)
     {
+        // 每轮向 safety 任务报到（一轮最长约 50 ms + 一次发送 30 ms）
+        safety_wdg_checkin(WDG_TASK_TELEMETRY);
+
         // 清零请求：在任务里执行，避免和累加交错；radio_ok 是状态不是计数，保留
         if (reset_req)
         {
@@ -378,6 +387,10 @@ static void telemetry_task(void *argument)
                 publish_stats();
                 continue;
             }
+            // 重发次数取参数 0x0004（上电时已从 Flash 读回）
+            int32_t retries = TELEMETRY_DEFAULT_RETRIES;
+            (void)params_get(PARAM_NRF_RETRIES, &retries);
+            link_cfg.retries = (uint8_t)retries;
             st.radio_ok = nrf24_configure(&link_cfg) && nrf24_rx_start();
             if (!st.radio_ok)
             {
@@ -388,12 +401,26 @@ static void telemetry_task(void *argument)
                 continue;
             }
             maix_rx_init(&prx);
+            nrf_dedup_init(&dedup);
             active = true;
             next_tlm = osKernelGetTickCount();
+            quiet_until = next_tlm;
         }
 
-        // 等 IRQ（收到包）或到下一次发遥测的时刻；超时后也取一次 FIFO，IRQ 漏了也不会丢包
-        int32_t wait = (int32_t)(next_tlm - osKernelGetTickCount());
+        // 改重发次数的请求：只改 SETUP_RETR 一项也要整套重配（nrf24_configure 会先回到待机），配完回到接收
+        uint8_t rr = retries_req;
+        if (rr != RETRIES_NO_REQ)
+        {
+            retries_req = RETRIES_NO_REQ;
+            link_cfg.retries = rr;
+            st.radio_ok = nrf24_configure(&link_cfg) && nrf24_rx_start();
+        }
+
+        // 下一次发遥测的时刻：到点且不在静默窗口里（静默期间遥测顺延，不补发）
+        uint32_t due = ((int32_t)(quiet_until - next_tlm) > 0) ? quiet_until : next_tlm;
+
+        // 等 IRQ（收到包）或到发遥测的时刻；超时后也取一次 FIFO，IRQ 漏了也不会丢包
+        int32_t wait = (int32_t)(due - osKernelGetTickCount());
         if (wait > 0)
         {
             (void)nrf24_wait_irq((uint32_t)wait);
@@ -412,13 +439,13 @@ static void telemetry_task(void *argument)
             next_tlm = osKernelGetTickCount();
         }
 
-        // 到点发一对遥测；落后超过一个周期（例如刚做完吞吐量测试）就从现在重新排，不补发
+        // 到点且不在静默窗口里就发一包遥测；落后超过一个周期（静默顺延、吞吐量测试）就从现在重新排，不补发
         uint32_t now = osKernelGetTickCount();
-        if ((int32_t)(now - next_tlm) >= 0)
+        if ((int32_t)(now - next_tlm) >= 0 && (int32_t)(now - quiet_until) >= 0)
         {
             send_telemetry();
             next_tlm += TLM_PERIOD_MS;
-            if ((int32_t)(now - next_tlm) >= (int32_t)TLM_PERIOD_MS)
+            if ((int32_t)(now - next_tlm) >= 0)
             {
                 next_tlm = now + TLM_PERIOD_MS;
             }
@@ -470,6 +497,17 @@ bool telemetry_request_burst(uint32_t ms)
         return false;
     }
     burst_req_ms = ms;
+    return true;
+}
+
+bool telemetry_set_retries(uint8_t n)
+{
+    // 比赛模式下不允许改链路参数（命令行已把关，这里兜底）
+    if (n > TLM_RETRIES_MAX || safety_mode() != MODE_DEBUG)
+    {
+        return false;
+    }
+    retries_req = n;
     return true;
 }
 

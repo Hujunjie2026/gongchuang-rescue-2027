@@ -4,8 +4,13 @@
  *        模块前缀 nrf_msg_ / nrf_pkt_ / NRF_MSG_。
  *
  * 纯 C，不依赖 HAL，可在电脑上测试（tests/test_nrf_msg.c）；Python 版本在 Code/Tools/nrf_msg.py。
- * 依据：Docs/protocols/nrf-link.md §2（无线包：32 字节定长，第 0 字节 = 有效数据长度 1..31，实测）、
- * §3（消息编号与字段表）、§4（参数表）。金标准向量：protocol/vectors/nrf_msgs.txt（gen_nrf_vectors.py 独立生成）。
+ * 依据：Docs/protocols/nrf-link.md v0.3 §2（无线包：32 字节定长，第 0 字节 = 有效数据长度 1..31，实测）、
+ * §3（消息编号与字段表）、§4（参数表）、§5（命令确认与去重）。金标准向量：protocol/vectors/nrf_msgs.txt
+ * （gen_nrf_vectors.py 独立生成）。
+ *
+ * 命令确认（v0.3）：PC→车的每条命令（PARAM_GET/SET、CMD_*）第一个字段是 PC 编的 16 位命令序号 seq。
+ * 车对每条新命令只执行一次并回一条应答（PARAM_* 回 PARAM_VALUE，CMD_* 回 CMD_ACK，都带同一个 seq）；
+ * PC 收不到应答就用同一个 seq 重发，车认出是重复（nrf_dedup_*）就只把上次的应答再发一遍、不再执行。
  *
  * 分层：无线包（本文件 nrf_pkt_*）⊃ 帧（与 MaixCAM2 链路相同的帧层 maix_link.h：AA 55 ver id seq len crc16）
  * ⊃ 消息（本文件 nrf_msg_*）。收发器把串口字节流切成 31 字节一包，PC 发来的一帧可能跨包，
@@ -31,11 +36,12 @@
  *  0x30–0x3F 链路维护与测试 */
 typedef enum
 {
-    NRF_MSG_TLM_STATE = 0x10,   /**< 车→PC：模式、比赛已用时间、状态标志、链路计数 */
+    NRF_MSG_TLM_STATE = 0x10,   /**< 车→PC：模式、比赛已用时间、状态标志、链路计数、电压（v0.3 并入原 TLM_POWER） */
     NRF_MSG_TLM_POSE = 0x11,    /**< 车→PC：位姿（EKF 完成后才发，本批未定义字段） */
-    NRF_MSG_TLM_POWER = 0x12,   /**< 车→PC：电池电压 */
+    /* 0x12 是 v0.2 的 TLM_POWER，v0.3 并入 TLM_STATE（发包次数减半），编号保留不再使用 */
     NRF_MSG_TLM_SENSORS = 0x13, /**< 车→PC：传感器读数（驱动完成后才发，本批未定义字段） */
-    NRF_MSG_PARAM_VALUE = 0x14, /**< 车→PC：对 PARAM_GET / PARAM_SET 的应答 */
+    NRF_MSG_PARAM_VALUE = 0x14, /**< 车→PC：对 PARAM_GET / PARAM_SET 的应答（带命令序号） */
+    NRF_MSG_CMD_ACK = 0x15,     /**< 车→PC：对 CMD_DRIVE / CMD_SERVO / CMD_MODE 的确认（带命令序号） */
     NRF_MSG_PARAM_GET = 0x20,   /**< PC→车：读一个参数（仅调试模式） */
     NRF_MSG_CMD_DRIVE = 0x21,   /**< PC→车：左右轮目标速度（仅调试模式；本批不接执行器） */
     NRF_MSG_CMD_SERVO = 0x22,   /**< PC→车：夹爪角度（仅调试模式；本批不接执行器） */
@@ -58,9 +64,14 @@ typedef enum
 #define NRF_PARAM_OK 0u           /**< 成功，value 有效 */
 #define NRF_PARAM_UNKNOWN 1u      /**< 没有这个参数编号 */
 #define NRF_PARAM_READ_ONLY 2u    /**< 参数只读（PARAM_SET 时） */
-#define NRF_PARAM_NOT_IMPL 3u     /**< 功能本批未实现（PARAM_SET 写入 W25Q16 待做） */
+#define NRF_PARAM_NOT_IMPL 3u     /**< 功能未实现 */
+#define NRF_PARAM_OUT_OF_RANGE 4u /**< PARAM_SET 的值超出范围，没改 */
 
-/** TLM_STATE（0x10），16 字节 */
+/** CMD_ACK.status 取值 */
+#define NRF_ACK_OK 0u             /**< 已执行 */
+#define NRF_ACK_NOT_IMPL 3u       /**< 已收到并计数，但本批没有接执行器（CMD_DRIVE / SERVO / MODE） */
+
+/** TLM_STATE（0x10），22 字节，正好一包（v0.3：并入 vbat_mv / v5_mv，加 cmd_exec） */
 typedef struct
 {
     uint32_t t_ms;       /**< 上电以来的时间，ms */
@@ -70,14 +81,10 @@ typedef struct
     uint16_t rx_frames;  /**< 车收到的好帧数（回绕） */
     uint16_t rx_denied;  /**< 比赛模式下被丢弃的上行消息数（回绕） */
     uint16_t tx_fail;    /**< 车发送失败（没收到 ACK）的包数（回绕） */
+    uint16_t vbat_mv;    /**< 电池电压，mV（D157B 分压，devices/battery.h）；读失败为 0 */
+    uint16_t v5_mv;      /**< 5 V 电压，mV；还没有测量通道，固定 0 */
+    uint16_t cmd_exec;   /**< 执行过的命令数（去重后，每个命令序号只算一次；回绕） */
 } nrf_tlm_state_t;
-
-/** TLM_POWER（0x12），4 字节 */
-typedef struct
-{
-    uint16_t vbat_mv; /**< 电池电压，mV（D157B 分压，devices/battery.h）；读失败为 0 */
-    uint16_t v5_mv;   /**< 5 V 电压，mV；还没有测量通道，固定 0 */
-} nrf_tlm_power_t;
 
 /** PING（0x30），6 字节 */
 typedef struct
@@ -94,45 +101,59 @@ typedef struct
     uint32_t mcu_us; /**< 车回应时刻（TIM2 µs） */
 } nrf_pong_t;
 
-/** PARAM_GET（0x20），2 字节 */
+/** PARAM_GET（0x20），4 字节 */
 typedef struct
 {
-    uint16_t id; /**< 参数编号（nrf-link.md §4） */
+    uint16_t seq; /**< 命令序号（PC 编，重发时不变） */
+    uint16_t id;  /**< 参数编号（nrf-link.md §4） */
 } nrf_param_get_t;
 
-/** PARAM_SET（0x24），6 字节 */
+/** PARAM_SET（0x24），8 字节 */
 typedef struct
 {
+    uint16_t seq;  /**< 命令序号 */
     uint16_t id;   /**< 参数编号 */
     int32_t value; /**< 新值（单位见参数表） */
 } nrf_param_set_t;
 
-/** PARAM_VALUE（0x14），7 字节 */
+/** PARAM_VALUE（0x14），9 字节 */
 typedef struct
 {
+    uint16_t seq;   /**< 对应命令的序号（原样带回） */
     uint16_t id;    /**< 参数编号 */
     uint8_t status; /**< NRF_PARAM_* */
     int32_t value;  /**< 当前值；status ≠ OK 时为 0 */
 } nrf_param_value_t;
 
-/** CMD_DRIVE（0x21），4 字节 */
+/** CMD_DRIVE（0x21），6 字节 */
 typedef struct
 {
+    uint16_t seq;       /**< 命令序号 */
     int16_t left_mm_s;  /**< 左轮目标速度，mm/s */
     int16_t right_mm_s; /**< 右轮目标速度，mm/s */
 } nrf_cmd_drive_t;
 
-/** CMD_SERVO（0x22），2 字节 */
+/** CMD_SERVO（0x22），4 字节 */
 typedef struct
 {
+    uint16_t seq;       /**< 命令序号 */
     int16_t angle_cdeg; /**< 夹爪角度，0.01° */
 } nrf_cmd_servo_t;
 
-/** CMD_MODE（0x23），1 字节 */
+/** CMD_MODE（0x23），3 字节 */
 typedef struct
 {
+    uint16_t seq;      /**< 命令序号 */
     uint8_t test_mode; /**< 测试模式编号（本批未定义） */
 } nrf_cmd_mode_t;
+
+/** CMD_ACK（0x15），4 字节 */
+typedef struct
+{
+    uint16_t seq;   /**< 对应命令的序号（原样带回） */
+    uint8_t msg_id; /**< 对应命令的编号 */
+    uint8_t status; /**< NRF_ACK_* */
+} nrf_cmd_ack_t;
 
 /** TEST_BURST（0x32），22 字节：idx、mcu_us 之后补 14 个 0，凑满一包 */
 typedef struct
@@ -148,7 +169,7 @@ typedef struct
     union
     {
         nrf_tlm_state_t tlm_state;
-        nrf_tlm_power_t tlm_power;
+        nrf_cmd_ack_t cmd_ack;
         nrf_ping_t ping;
         nrf_pong_t pong;
         nrf_param_get_t param_get;
@@ -208,6 +229,49 @@ bool nrf_msg_unpack(uint8_t id, const uint8_t *p, size_t n, nrf_msg_t *out);
  */
 nrf_rx_verdict_t nrf_msg_accept(run_mode_t mode, uint8_t id, const uint8_t *p, size_t n,
                                 nrf_msg_t *out);
+
+/** 命令去重状态：记住最近一条命令的序号和当时的应答（PC 是「发一条、等应答、再发下一条」，窗口 1 就够） */
+typedef struct
+{
+    bool valid;      /**< 收到过命令 */
+    uint16_t seq;    /**< 最近一条已执行命令的序号 */
+    nrf_msg_t reply; /**< 当时发出的应答（重复命令到来时原样再发） */
+} nrf_dedup_t;
+
+/**
+ * @brief 取 PC→车命令的命令序号。
+ * @param m   消息（nrf_msg_accept 返回 OK 的）
+ * @param seq 输出序号
+ * @return m 是带序号的命令（PARAM_GET/SET、CMD_*）返回 true；PING 等返回 false
+ *
+ * 纯函数，可重入。
+ */
+bool nrf_msg_cmd_seq(const nrf_msg_t *m, uint16_t *seq);
+
+/**
+ * @brief 清空去重状态（上电、链路重开时）。
+ * @param d 去重状态
+ */
+void nrf_dedup_init(nrf_dedup_t *d);
+
+/**
+ * @brief 判断一条命令是不是新的。
+ * @param d   去重状态
+ * @param seq 命令序号
+ * @return 新命令（要执行）返回 true；和上一条序号相同（PC 没收到应答而重发）返回 false，
+ *         这时应把 d->reply 再发一遍、不再执行
+ *
+ * PC 每发一条新命令序号加 1，开机时序号从随机值开始（避免和车里记住的上一个序号碰巧相同）。纯函数，可重入。
+ */
+bool nrf_dedup_is_new(const nrf_dedup_t *d, uint16_t seq);
+
+/**
+ * @brief 记下刚执行完的命令序号和它的应答。
+ * @param d     去重状态
+ * @param seq   命令序号
+ * @param reply 发出的应答
+ */
+void nrf_dedup_store(nrf_dedup_t *d, uint16_t seq, const nrf_msg_t *reply);
 
 /**
  * @brief 把 1..31 字节有效数据装进一个 32 字节无线包：第 0 字节 = 长度，其余补 0。

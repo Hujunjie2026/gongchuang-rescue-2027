@@ -1,6 +1,6 @@
 """nRF 链路（PC ⇄ 车）的消息层：各消息 payload 的打包与解包（与固件 Code/Firmware/protocol/nrf_msg.c 同一规格）。
 
-依据：Docs/protocols/nrf-link.md §3（编号与字段表，小端）。两端共用金标准向量
+依据：Docs/protocols/nrf-link.md v0.3 §3（编号与字段表，小端）、§5（命令序号、应答与去重）。两端共用金标准向量
 Code/Firmware/protocol/vectors/nrf_msgs.txt（gen_nrf_vectors.py 按字段表独立生成）。
 帧层与 MaixCAM2 链路相同，用 Code/Vision/link/maix_link.py（AA 55 ver id seq len crc16）。
 """
@@ -11,8 +11,8 @@ import struct
 
 # 消息编号（nrf-link.md §3）
 TLM_STATE = 0x10
-TLM_POWER = 0x12
 PARAM_VALUE = 0x14
+CMD_ACK = 0x15
 PARAM_GET = 0x20
 CMD_DRIVE = 0x21
 CMD_SERVO = 0x22
@@ -24,14 +24,15 @@ TEST_BURST = 0x32
 
 # 每个编号的 (名字, struct 格式, 结尾补零字节数)；字段顺序同 nrf-link.md §3
 FORMATS: dict[int, tuple[str, str, int]] = {
-    TLM_STATE: ("TLM_STATE", "<IBIBHHH", 0),   # t_ms mode match_ms flags rx_frames rx_denied tx_fail
-    TLM_POWER: ("TLM_POWER", "<HH", 0),        # vbat_mv v5_mv
-    PARAM_VALUE: ("PARAM_VALUE", "<HBi", 0),   # id status value
-    PARAM_GET: ("PARAM_GET", "<H", 0),         # id
-    CMD_DRIVE: ("CMD_DRIVE", "<hh", 0),        # left_mm_s right_mm_s
-    CMD_SERVO: ("CMD_SERVO", "<h", 0),         # angle_cdeg
-    CMD_MODE: ("CMD_MODE", "<B", 0),           # test_mode
-    PARAM_SET: ("PARAM_SET", "<Hi", 0),        # id value
+    # t_ms mode match_ms flags rx_frames rx_denied tx_fail vbat_mv v5_mv cmd_exec（v0.3 并入原 TLM_POWER）
+    TLM_STATE: ("TLM_STATE", "<IBIBHHHHHH", 0),
+    PARAM_VALUE: ("PARAM_VALUE", "<HHBi", 0),  # seq id status value
+    CMD_ACK: ("CMD_ACK", "<HBB", 0),           # seq msg_id status
+    PARAM_GET: ("PARAM_GET", "<HH", 0),        # seq id
+    CMD_DRIVE: ("CMD_DRIVE", "<Hhh", 0),       # seq left_mm_s right_mm_s
+    CMD_SERVO: ("CMD_SERVO", "<Hh", 0),        # seq angle_cdeg
+    CMD_MODE: ("CMD_MODE", "<HB", 0),          # seq test_mode
+    PARAM_SET: ("PARAM_SET", "<HHi", 0),       # seq id value
     PING: ("PING", "<HI", 0),                  # seq pc_us
     PONG: ("PONG", "<HII", 0),                 # seq pc_us mcu_us
     TEST_BURST: ("TEST_BURST", "<II", 14),     # idx mcu_us，再补 14 个 0 凑满 22 字节
@@ -40,7 +41,12 @@ FORMATS: dict[int, tuple[str, str, int]] = {
 IDS: dict[str, int] = {name: mid for mid, (name, _, _) in FORMATS.items()}
 
 # PARAM_VALUE.status（nrf-link.md §4）
-PARAM_STATUS = {0: "ok", 1: "unknown", 2: "read-only", 3: "not-implemented"}
+PARAM_STATUS = {0: "ok", 1: "unknown", 2: "read-only", 3: "not-implemented", 4: "out-of-range"}
+# CMD_ACK.status
+ACK_STATUS = {0: "ok", 3: "not-implemented"}
+# 带命令序号、要等应答的 PC→车 命令，以及各自的应答编号（nrf-link.md §5）
+REPLY_OF = {PARAM_GET: PARAM_VALUE, PARAM_SET: PARAM_VALUE, CMD_DRIVE: CMD_ACK, CMD_SERVO: CMD_ACK,
+            CMD_MODE: CMD_ACK}
 # TLM_STATE.flags 各位
 FLAG_SELFTEST_FAIL = 0x01
 FLAG_VISION_ONLINE = 0x02

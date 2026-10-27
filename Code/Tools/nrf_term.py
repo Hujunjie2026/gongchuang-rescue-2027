@@ -4,11 +4,16 @@
 31 字节一包发给车；两个方向都用与 MaixCAM2 链路相同的帧层（Code/Vision/link/maix_link.py），消息层见 nrf_msg.py。
 
 功能：
-- 默认：每秒打印一行最新的 TLM_STATE / TLM_POWER 和收帧速率，结束时打印帧层统计（按 seq 统计丢帧）。
+- 默认：每秒打印一行最新的 TLM_STATE（含电池电压）和收帧速率，结束时打印帧层统计（按 seq 统计丢帧）。
 - ``--ping N``：以 ``--ping-hz`` 发 N 个 PING，统计往返时间和丢失。
 - ``--burst MS --cli COMx``：经主控命令行发 ``nrf burst MS``，统计收到的 TEST_BURST 帧，算吞吐量和丢帧。
-- ``--param-get ID`` / ``--param-set ID VALUE`` / ``--drive L R``：发一条上行消息，看应答或车上的计数
-  （比赛模式下除 PING 外都会被车丢弃，用来验证把关）。
+- ``--param-get ID`` / ``--param-set ID VALUE`` / ``--drive L R``：发一条带序号的命令，按确认重发规则等应答
+  （比赛模式下除 PING 外都会被车丢弃、没有应答，用来验证把关）。
+- ``--cmd-test SECONDS``：以 ``--cmd-hz`` 交替发 CMD_DRIVE(0, 0) 和 PARAM_GET，统计首发成功率、最终成功率、
+  重发次数分布，用车上 TLM_STATE.cmd_exec 的增量核对「每个序号只执行一次」，同时统计遥测丢帧（E 项，T7-D）。
+
+命令确认（nrf-link.md §5）：每条命令带 16 位命令序号，开机时从随机值开始；发出后等 ``ACK_TIMEOUT_S``（30 ms）
+收不到对应序号的应答（PARAM_VALUE / CMD_ACK）就先随机等 5–25 ms 再用同一序号重发，最多重发 ``MAX_RETX`` 次。
 
 **安全要点**：串口先把 DTR/RTS 设为无效再打开（serial_term.open_port，AGENTS.md 安全红线）。
 收发器本身的 AT 配置本脚本不改。
@@ -23,6 +28,7 @@
 from __future__ import annotations
 
 import argparse
+import random
 import statistics
 import sys
 import threading
@@ -51,6 +57,12 @@ BURST_TAIL_S = 0.5
 REPLY_WAIT_S = 0.5
 # 帧层开销（maix_link：AA 55 ver id seq len16 crc16）
 FRAME_OVERHEAD = 9
+# 命令确认（nrf-link.md §5，用户 E 项规定）：等应答 30 ms；重发前随机等 5–25 ms（错开与车遥测的相位）；最多重发 5 次
+ACK_TIMEOUT_S = 0.030
+RETX_BACKOFF_S = (0.005, 0.025)
+MAX_RETX = 5
+# 命令序号是 16 位
+CMD_SEQ_MOD = 65536
 
 
 def now_us() -> int:
@@ -79,9 +91,13 @@ class Link:
         self.pongs: dict[int, int] = {}      # PING seq → RTT µs
         self.burst_idx: list[int] = []       # 收到的 TEST_BURST idx
         self.replies: list[tuple[int, tuple[int, ...]]] = []
+        self.acks: dict[int, tuple[int, tuple[int, ...]]] = {}  # 命令序号 → (应答编号, 字段)
+        self.ack_event = threading.Event()   # 收到任何应答时置位，发送方据此提前醒来
         self.bad: int = 0                    # 解包失败（长度不符或编号未知）
         self.rx_bytes = 0
         self.tx_seq = 0
+        # 命令序号从随机值开始：车只记得上一条命令的序号，PC 重启后若从同一个值开始，第一条命令会被误认为重复
+        self.cmd_seq = random.randrange(CMD_SEQ_MOD)
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
@@ -116,8 +132,10 @@ class Link:
             self.pongs[ping_seq] = (t - pc_us) & 0xFFFFFFFF
         elif msg_id == nm.TEST_BURST:
             self.burst_idx.append(fields[0])
-        elif msg_id == nm.PARAM_VALUE:
+        elif msg_id in (nm.PARAM_VALUE, nm.CMD_ACK):
             self.replies.append((msg_id, fields))
+            self.acks[fields[0]] = (msg_id, fields)
+            self.ack_event.set()
 
     def send(self, msg_id: int, *fields: int) -> None:
         """发一条上行消息（帧层编码后整段写串口，收发器负责切包）。
@@ -129,6 +147,39 @@ class Link:
         self.ser.write(encode_frame(msg_id, self.tx_seq, nm.pack(msg_id, *fields)))
         self.tx_seq = (self.tx_seq + 1) % SEQ_MOD
 
+    def send_cmd(self, msg_id: int, *fields: int) -> tuple[bool, int, tuple[int, ...] | None]:
+        """发一条带序号的命令，按确认规则等应答、必要时重发（nrf-link.md §5）。
+
+        Args:
+            msg_id: 命令编号（nm.REPLY_OF 里的）。
+            *fields: 除序号以外的字段值。
+
+        Returns:
+            (是否收到应答, 一共发了几次 1..MAX_RETX+1, 应答字段或 None)。
+        """
+        seq = self.cmd_seq
+        self.cmd_seq = (self.cmd_seq + 1) % CMD_SEQ_MOD
+        want = nm.REPLY_OF[msg_id]
+        for attempt in range(1, MAX_RETX + 2):
+            # 重发前随机退避：车可能正在发遥测，换个时刻再发
+            if attempt > 1:
+                time.sleep(random.uniform(*RETX_BACKOFF_S))
+            with self.lock:
+                self.ack_event.clear()
+            self.send(msg_id, seq, *fields)
+            t_end = time.monotonic() + ACK_TIMEOUT_S
+            while True:
+                with self.lock:
+                    got = self.acks.pop(seq, None)
+                if got is not None and got[0] == want:
+                    return True, attempt, got[1]
+                left = t_end - time.monotonic()
+                if left <= 0:
+                    break
+                self.ack_event.wait(left)
+                self.ack_event.clear()
+        return False, MAX_RETX + 1, None
+
     def close(self) -> None:
         """停止后台线程。"""
         self.stop.set()
@@ -139,20 +190,20 @@ def fmt_state(f: tuple[int, ...]) -> str:
     """把 TLM_STATE 字段排成一段文字。
 
     Args:
-        f: (t_ms, mode, match_ms, flags, rx_frames, rx_denied, tx_fail)。
+        f: (t_ms, mode, match_ms, flags, rx_frames, rx_denied, tx_fail, vbat_mv, v5_mv, cmd_exec)。
 
     Returns:
         文字。
     """
-    t_ms, mode, match_ms, flags, rx_frames, rx_denied, tx_fail = f
+    t_ms, mode, match_ms, flags, rx_frames, rx_denied, tx_fail, vbat_mv, _v5_mv, cmd_exec = f
     mode_s = f"MATCH {match_ms / 1000:.1f}s" if mode == 1 else "debug"
     fl = []
     if flags & nm.FLAG_SELFTEST_FAIL:
         fl.append("SELFTEST_FAIL")
     if flags & nm.FLAG_VISION_ONLINE:
         fl.append("vision")
-    return (f"t={t_ms / 1000:.1f}s {mode_s} flags=[{','.join(fl)}] car_rx={rx_frames} "
-            f"denied={rx_denied} car_tx_fail={tx_fail}")
+    return (f"t={t_ms / 1000:.1f}s {mode_s} flags=[{','.join(fl)}] vbat={vbat_mv / 1000:.2f}V "
+            f"car_rx={rx_frames} denied={rx_denied} car_tx_fail={tx_fail} cmd_exec={cmd_exec}")
 
 
 def monitor(link: Link, seconds: float) -> None:
@@ -168,13 +219,11 @@ def monitor(link: Link, seconds: float) -> None:
         time.sleep(1.0)
         with link.lock:
             st = link.latest.get(nm.TLM_STATE)
-            pw = link.latest.get(nm.TLM_POWER)
             cur = Counter(link.counts)
         rate = cur[nm.TLM_STATE] - last[nm.TLM_STATE]
         last = cur
         s = fmt_state(st) if st else "no TLM_STATE yet"
-        p = f"vbat={pw[0] / 1000:.2f}V" if pw else ""
-        print(f"[{rate:2d} Hz] {s} {p}")
+        print(f"[{rate:2d} Hz] {s}")
 
 
 def ping(link: Link, n: int, hz: float) -> None:
@@ -241,24 +290,94 @@ def burst(link: Link, cli_port: str, ms: int) -> None:
 
 
 def one_shot(link: Link, msg_id: int, *fields: int) -> None:
-    """发一条上行消息，打印收到的应答（若有）。
+    """发一条带序号的命令（按确认规则重发），打印应答。
 
     Args:
         link: 链路。
-        msg_id: 消息编号。
-        *fields: 字段值。
+        msg_id: 命令编号。
+        *fields: 除序号以外的字段值。
     """
-    link.send(msg_id, *fields)
+    ok, attempts, reply = link.send_cmd(msg_id, *fields)
     time.sleep(REPLY_WAIT_S)
     with link.lock:
-        replies = list(link.replies)
         st = link.latest.get(nm.TLM_STATE)
-    for _, (pid, status, value) in replies:
-        print(f"PARAM_VALUE id={pid} status={nm.PARAM_STATUS.get(status, status)} value={value}")
-    if not replies:
-        print("no PARAM_VALUE reply")
+    if not ok or reply is None:
+        print(f"no reply after {attempts} attempts")
+    elif nm.REPLY_OF[msg_id] == nm.PARAM_VALUE:
+        seq, pid, status, value = reply
+        print(f"PARAM_VALUE seq={seq} id={pid} status={nm.PARAM_STATUS.get(status, status)} value={value} "
+              f"attempts={attempts}")
+    else:
+        seq, mid, status = reply
+        print(f"CMD_ACK seq={seq} msg=0x{mid:02X} status={nm.ACK_STATUS.get(status, status)} attempts={attempts}")
     if st:
         print("latest " + fmt_state(st))
+
+
+def cmd_test(link: Link, seconds: float, hz: float) -> None:
+    """命令可靠性测试：交替发 CMD_DRIVE(0, 0) 和 PARAM_GET，统计成功率并核对车上只执行一次。
+
+    CMD_DRIVE 在本批固件里不接执行器（只计数并回 CMD_ACK「未实现」），速度又是 0，不会让车动。
+
+    Args:
+        link: 链路。
+        seconds: 时长（秒）。
+        hz: 命令频率（每条命令从发出到确认结束后，按绝对时间排下一条）。
+    """
+    # 等第一包遥测，记下车上执行计数的起点
+    t_wait = time.monotonic() + 2.0
+    while time.monotonic() < t_wait:
+        with link.lock:
+            st0 = link.latest.get(nm.TLM_STATE)
+            n_state0 = link.counts[nm.TLM_STATE]
+        if st0:
+            break
+        time.sleep(0.05)
+    if not st0:
+        print("cmd-test: no TLM_STATE from car, abort")
+        return
+    exec0 = st0[9]
+    frames0 = link.rx.stats.good_frames + link.rx.stats.lost_frames
+    lost0 = link.rx.stats.lost_frames
+
+    attempts_hist: Counter[int] = Counter()
+    sent = ok_total = 0
+    period = 1.0 / hz
+    t0 = time.monotonic()
+    i = 0
+    # 交替两种命令；PARAM_GET 轮流读 1..4 号参数
+    while time.monotonic() - t0 < seconds:
+        if i % 2 == 0:
+            ok, att, _ = link.send_cmd(nm.CMD_DRIVE, 0, 0)
+        else:
+            ok, att, _ = link.send_cmd(nm.PARAM_GET, 1 + (i // 2) % 4)
+        sent += 1
+        if ok:
+            ok_total += 1
+            attempts_hist[att] += 1
+        else:
+            attempts_hist[0] += 1
+        i += 1
+        delay = t0 + i * period - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+    # 等最后几包遥测带回最新的 cmd_exec
+    time.sleep(0.5)
+    dt = time.monotonic() - t0
+    with link.lock:
+        st1 = link.latest.get(nm.TLM_STATE)
+        n_state = link.counts[nm.TLM_STATE] - n_state0
+    exec_delta = (st1[9] - exec0) % 65536 if st1 else -1
+    frames = link.rx.stats.good_frames + link.rx.stats.lost_frames - frames0
+    lost = link.rx.stats.lost_frames - lost0
+    first = attempts_hist[1]
+    print(f"cmd sent={sent} first_try_ok={first} ({first / sent * 100:.3f}%) "
+          f"final_ok={ok_total} ({ok_total / sent * 100:.3f}%) failed={sent - ok_total}")
+    print("attempts histogram: " + " ".join(f"{k if k else 'fail'}:{v}" for k, v in sorted(attempts_hist.items())))
+    print(f"car cmd_exec delta={exec_delta} (expect {sent} = every distinct seq executed exactly once; "
+          f"fewer = car never saw a command, more = executed twice)")
+    print(f"car->pc frames={frames} lost_by_seq={lost} ({lost / frames * 100 if frames else 0:.3f}%) "
+          f"TLM_STATE={n_state} ({n_state / dt:.1f}/s) in {dt:.0f}s")
 
 
 def main() -> None:
@@ -273,6 +392,8 @@ def main() -> None:
     ap.add_argument("--param-get", type=int, metavar="ID")
     ap.add_argument("--param-set", type=int, nargs=2, metavar=("ID", "VALUE"))
     ap.add_argument("--drive", type=int, nargs=2, metavar=("LEFT", "RIGHT"), help="发一条 CMD_DRIVE（不会驱动电机）")
+    ap.add_argument("--cmd-test", type=float, metavar="SECONDS", help="命令可靠性测试时长（秒）")
+    ap.add_argument("--cmd-hz", type=float, default=10.0, help="命令可靠性测试的命令频率")
     args = ap.parse_args()
 
     link = Link(open_port(args.port, RADIO_BAUD))
@@ -290,6 +411,8 @@ def main() -> None:
             one_shot(link, nm.PARAM_SET, *args.param_set)
         elif args.drive:
             one_shot(link, nm.CMD_DRIVE, *args.drive)
+        elif args.cmd_test:
+            cmd_test(link, args.cmd_test, args.cmd_hz)
         else:
             monitor(link, args.seconds)
     finally:

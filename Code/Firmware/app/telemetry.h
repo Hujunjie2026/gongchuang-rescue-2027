@@ -7,10 +7,12 @@
  * Docs/protocols/nrf-link.md（§2 实测空中参数、§3 消息、§4 参数表）；实测 Docs/tests/measurement-guide.md T7。
  * 消息编解码与把关的纯逻辑在 protocol/nrf_msg.h（电脑端有测试）；帧层复用 protocol/maix_link.h。
  *
- * 发送：TLM_STATE、TLM_POWER 各 20 Hz（每 50 ms 一对）。TLM_POSE、TLM_SENSORS 等估计与传感器驱动完成后再加。
- * 接收：PING → PONG（任何模式）；PARAM_GET → PARAM_VALUE（调试模式）；
- *       PARAM_SET → PARAM_VALUE「未实现」（调试模式，写 W25Q16 待做）；CMD_* 只计数、不接执行器（调试模式）；
- *       比赛模式下除 PING 外全部丢弃并计数（nrf_msg_accept 统一把关）。
+ * 发送：TLM_STATE 20 Hz（v0.3 起电压并入 TLM_STATE，每 50 ms 一包）。TLM_POSE、TLM_SENSORS 等估计完成后再加。
+ *       收到 PC 的消息后静默 TLM_QUIET_MS（不发遥测，只发应答），让 PC 的重发和后续命令不和遥测撞车（E 项）。
+ * 接收：PING → PONG（任何模式）；带序号的命令（调试模式）每个序号只执行一次并应答，重复的只重发上次的应答：
+ *       PARAM_GET → PARAM_VALUE；PARAM_SET → PARAM_VALUE「未实现」（写 W25Q16 待做）；
+ *       CMD_* → CMD_ACK「未实现」（只计数、不接执行器）；
+ *       比赛模式下除 PING 外全部丢弃并计数（nrf_msg_accept 统一把关），不应答。
  *
  * 链路打开时本任务一直持有射频所有权（nrf24_acquire）。命令行的 nrf 实验命令要先 telemetry_enable(false)
  * （`nrf off`），任务释放所有权之后它们才拿得到射频。
@@ -23,6 +25,15 @@
 #include <stdint.h>
 
 #include "maix_link.h"
+
+/** 遥测周期（ms）：用户要求 20 Hz（system-design.md §10 范围 20–50 Hz） */
+#define TELEMETRY_PERIOD_MS 50u
+/** nRF 频道：76 = 2.476 GHz（RPD 扫描最干净，T7） */
+#define TELEMETRY_CHANNEL 76u
+/** GT-24 芯片功率档 1 = −12 dBm（+ PA 约 +8 dBm，T7） */
+#define TELEMETRY_PA_LEVEL 1u
+/** 车端自动重发次数默认值（参数 0x0004 的默认值，E 项实测选取，T7-D） */
+#define TELEMETRY_DEFAULT_RETRIES 15u
 
 /** 吞吐量测试（telemetry_request_burst）的最长时间，ms */
 #define TELEMETRY_BURST_MS_MAX 10000u
@@ -42,6 +53,9 @@ typedef struct
     uint32_t rx_param_get;  /**< 应答的 PARAM_GET */
     uint32_t rx_param_set;  /**< 收到的 PARAM_SET（应答「未实现」） */
     uint32_t rx_cmd;        /**< 收到的 CMD_DRIVE / CMD_SERVO / CMD_MODE（只计数，不执行） */
+    uint32_t rx_dup;        /**< 重复的命令（同一序号重发，只重发应答、不执行） */
+    uint32_t cmd_exec;      /**< 执行过的命令（去重后；= 新的 PARAM_GET + PARAM_SET + CMD_*） */
+    uint8_t retries;        /**< 当前车端自动重发次数（ARC，0..15） */
     uint32_t tx_frames;     /**< 成功发出的帧（收到 ACK） */
     uint32_t tx_fail;       /**< 发送失败（重发用完或超时） */
     uint32_t burst_sent;    /**< 最近一次吞吐量测试发出的帧（含失败） */
@@ -80,6 +94,15 @@ bool telemetry_is_enabled(void);
  * 只置请求，由任务执行；结果在统计的 burst_* 字段（执行期间不发遥测）。可在任意任务里调用。
  */
 bool telemetry_request_burst(uint32_t ms);
+
+/**
+ * @brief 改车端自动重发次数（nRF24L01+ SETUP_RETR.ARC；E 项实测选取用）。
+ * @param n 0..15
+ * @return 已受理返回 true；n 超范围或比赛模式返回 false
+ *
+ * 只置请求，任务下一轮重新配置射频生效（不写 Flash，复位后回到默认值 TLM_DEFAULT_RETRIES）。可在任意任务里调用。
+ */
+bool telemetry_set_retries(uint8_t n);
 
 /**
  * @brief 取统计快照。
