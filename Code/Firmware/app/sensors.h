@@ -111,6 +111,15 @@ void imu_get_stats(sensor_stats_t *out);
 void tof_get_stats(sensor_stats_t *out);
 
 /**
+ * @brief 暂停 / 恢复 tof 任务对 I²C2 的访问（台架命令 `tof probe` 独占总线时用）。
+ * @param on true = 暂停
+ * @return 暂停时：任务已停在安全点返回 true，2 s 内没停下返回 false；恢复时总是 true
+ *
+ * 暂停期间任务照常向看门狗报到，状态和统计保持不变。只在命令行任务里调用。
+ */
+bool tof_pause(bool on);
+
+/**
  * @brief 状态转短字符串（命令行打印用）。
  * @param s 状态
  * @return "offline" / "settling" / "online"

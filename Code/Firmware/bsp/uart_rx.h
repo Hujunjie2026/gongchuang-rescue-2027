@@ -45,6 +45,17 @@ typedef struct
 bool uart_rx_start(uart_port_t port);
 
 /**
+ * @brief 改一个已启动口的波特率：中止收发 → 重新初始化 → 清空流缓冲区 → 重启 DMA 接收。
+ * @param port 串口编号（必须已经 uart_rx_start）
+ * @param baud 新波特率（bps）
+ * @return 成功返回 true
+ *
+ * 用于 HWT101 波特率自动识别（devices/hwt101.h）。调用方必须是该口唯一的读者，且此刻没有在发送；
+ * 正在收的半个字节和缓冲区里的旧数据会被丢掉。只能在任务里调用。
+ */
+bool uart_rx_set_baud(uart_port_t port, uint32_t baud);
+
+/**
  * @brief 取出该口已经收到的字节，没有数据时阻塞等待。
  * @param port       串口编号
  * @param buf        存放数据的缓冲区

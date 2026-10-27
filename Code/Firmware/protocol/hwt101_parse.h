@@ -1,19 +1,24 @@
 /**
  * @file hwt101_parse.h
- * @brief HWT101（WitMotion 单轴航向陀螺）串口数据流解析（纯逻辑）：找帧头、校验和、取角速度和航向角。模块前缀 hwt101_。
+ * @brief HWT101（WitMotion 单轴航向陀螺）串口协议（纯逻辑）：数据帧解析、按字段解码、写寄存器命令组帧。模块前缀 hwt101_。
  *
- * 依据（本地资料文件夹是空的，用官方 SDK 源码作为一手资料）：
- *   WitMotion 官方 WitStandardProtocol_JY901（GitHub，commit e8f4e3af）Arduino/Arduino_sdk/wit_c_sdk.c
- *   WitSerialDataIn()：每帧 11 字节 = 0x55 | 类型 | 4 个 int16 小端 | 校验和（前 10 字节累加的低 8 位）；
- *   帧头不是 0x55 或校验和不对就丢掉 1 个字节重新找。REG.h：类型 0x52 = 角速度（GX GY GZ + 第 4 字），
- *   0x53 = 角度（Roll Pitch Yaw + 版本号）。例程 wit_c_sdk_normal.ino：角速度 = 原始值 / 32768 × 2000 °/s，
- *   角度 = 原始值 / 32768 × 180°。社区驱动 xhfb/hwt101（hwt101_uart.py）与此一致。
- *   HWT101 是单轴（Z）陀螺，只用 0x52 的 GZ 和 0x53 的 Yaw；其余字段照样解出，**实物输出哪些帧待接线后核实**（T5）。
+ * 依据：维特官方《HWT101 协议》（语雀 wumwnr/ltst03/seuiba，2026-10-28 取全文；资料清单见本地
+ * 元器件资料/HWT101Z轴传感器/HWT101产品资料.txt）：
+ *   读格式：每帧 11 字节 = 0x55 | 类型 | DATA1..DATA4（各 int16 小端）| SUMCRC（前 10 字节累加的低 8 位）。
+ *   HWT101 只输出两种帧（寄存器表里没有输出内容选择寄存器）：
+ *     0x52 角速度：DATA1 = 0，DATA2 = 原始 Z 角速度 RWz，DATA3 = 校准后 Z 角速度 Wz，DATA4 = 0；
+ *     0x53 角度：  DATA1 = DATA2 = 0，DATA3 = 航向角 Yaw，DATA4 = 版本号；
+ *     角速度 = 原始值 / 32768 × 2000 °/s，角度 = 原始值 / 32768 × 180°。
+ *     （按 0 起的字节序号：0x52 的第 4–5 字节是 RWz、第 6–7 字节是 Wz；0x53 的第 6–7 字节是 Yaw、第 8–9 字节是版本号。）
+ *   写格式：FF AA | 寄存器 | 数据低 | 数据高；改设置前先解锁（KEY 0x69 写 0xB588），之后保存（SAVE 0x00 写 0）。
+ *   帧头不对或校验和不对丢 1 字节重找，同官方 SDK（WitStandardProtocol_JY901 commit e8f4e3af，wit_c_sdk.c）。
+ *   规格书写陀螺量程 ±400 °/s，协议的换算系数仍是 2000 °/s 满量程，按协议换算。
  * 不依赖 HAL，电脑端有测试（tests/test_hwt101_parse.c）。
  */
 #ifndef HWT101_PARSE_H
 #define HWT101_PARSE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -22,12 +27,42 @@
 #define HWT101_TYPE_GYRO 0x52u  /**< 角速度帧 */
 #define HWT101_TYPE_ANGLE 0x53u /**< 角度帧 */
 
-/** 一帧的内容 */
+/** 一帧的内容（未按类型解释） */
 typedef struct
 {
-    uint8_t type;   /**< 帧类型 0x50–0x5F */
-    int16_t d[4];   /**< 4 个原始值（含义按类型：0x52 = GX GY GZ 第 4 字；0x53 = Roll Pitch Yaw 版本号） */
+    uint8_t type;   /**< 帧类型（0x52 / 0x53；其他类型也照样交出，由调用方忽略） */
+    int16_t d[4];   /**< DATA1..DATA4 原始值（含义见文件头） */
 } hwt101_frame_t;
+
+/** 0x52 角速度帧 */
+typedef struct
+{
+    int16_t raw_wz; /**< 原始 Z 角速度（DATA2），× 2000 / 32768 °/s */
+    int16_t wz;     /**< 校准后 Z 角速度（DATA3），× 2000 / 32768 °/s；定位用这个 */
+} hwt101_gyro_t;
+
+/** 0x53 角度帧 */
+typedef struct
+{
+    int16_t yaw;      /**< 航向角（DATA3），× 180 / 32768 °；上电归零（规格书：断电不保存） */
+    uint16_t version; /**< 固件版本号（DATA4） */
+} hwt101_angle_t;
+
+/* ---- 寄存器与命令（官方协议寄存器表） ---- */
+#define HWT101_REG_SAVE 0x00u     /**< 保存 0x0000 / 重启 0x00FF / 恢复出厂 0x0001 */
+#define HWT101_REG_RRATE 0x03u    /**< 输出速率：0x06 = 10 Hz（默认），0x0B = 200 Hz */
+#define HWT101_REG_BAUD 0x04u     /**< 波特率：0x02 = 9600（寄存器表默认），0x06 = 115200 */
+#define HWT101_REG_KEY 0x69u      /**< 解锁：写 0xB588 */
+#define HWT101_REG_CALIYAW 0x76u  /**< 写 0 = Z 轴角度归零 */
+#define HWT101_REG_GYRO_CAL 0xA6u /**< 手动获取零偏：写 1 开始、写 4 结束（AGV 推荐流程，不需要解锁和保存） */
+#define HWT101_KEY_UNLOCK 0xB588u
+#define HWT101_RRATE_200HZ 0x0Bu
+#define HWT101_BAUD_9600 0x02u
+#define HWT101_BAUD_115200 0x06u
+#define HWT101_GYRO_CAL_START 0x0001u
+#define HWT101_GYRO_CAL_STOP 0x0004u
+/** 写命令长度：FF AA 寄存器 低 高 */
+#define HWT101_CMD_LEN 5u
 
 /** 解析统计（上电以来累计） */
 typedef struct
@@ -66,6 +101,30 @@ void hwt101_init(hwt101_parser_t *p);
  * 纯计算；同一个解析器只能在一个任务里用。
  */
 void hwt101_feed(hwt101_parser_t *p, const uint8_t *buf, size_t n, hwt101_frame_cb_t cb, void *ctx);
+
+/**
+ * @brief 把 0x52 帧解释成角速度。
+ * @param f   帧
+ * @param out 输出
+ * @return 是 0x52 帧返回 true
+ */
+bool hwt101_decode_gyro(const hwt101_frame_t *f, hwt101_gyro_t *out);
+
+/**
+ * @brief 把 0x53 帧解释成航向角和版本号。
+ * @param f   帧
+ * @param out 输出
+ * @return 是 0x53 帧返回 true
+ */
+bool hwt101_decode_angle(const hwt101_frame_t *f, hwt101_angle_t *out);
+
+/**
+ * @brief 组写寄存器命令 FF AA | reg | 值低 | 值高。
+ * @param reg 寄存器地址
+ * @param val 16 位值
+ * @param out 输出 5 字节
+ */
+void hwt101_build_write(uint8_t reg, uint16_t val, uint8_t out[HWT101_CMD_LEN]);
 
 /**
  * @brief 角速度原始值 → mdps（0.001 °/s，四舍五入）。

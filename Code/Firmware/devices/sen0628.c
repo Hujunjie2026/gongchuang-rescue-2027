@@ -6,13 +6,13 @@
 
 #include "cmsis_os.h"
 
-/** 状态字节轮询间隔（ms）：库是 17 ms；取 2 ms 缩短读一帧的延迟，T13 实测确认 RP2040 不受影响 */
-#define SEN0628_POLL_MS 2u
-/** 读数据应答的等待上限（ms）：15 Hz 一帧 67 ms，取 3 帧 */
+/** 状态字节轮询间隔（ms）：与库一致取 17 ms（2026-10-28 试过 2 ms，问题后来查明是 I²C 速率，轮询间隔不影响；按库取值更稳妥） */
+#define SEN0628_POLL_MS 17u
+/** 读数据应答的等待上限（ms）：15 Hz 一帧 67 ms，取 3 帧（100 kHz 下实测最长 29 ms，T13-B） */
 #define SEN0628_RESP_TIMEOUT_MS 200u
 /** 设置模式应答的等待上限（ms）：设模式要重配 VL53L7CX，给 1 s（库的上限是 8 s，那是调试值） */
 #define SEN0628_MODE_TIMEOUT_MS 1000u
-/** 单步 I²C 收发超时（ms）：32 字节约 0.8 ms，留足从机拉长时钟的余量 */
+/** 单步 I²C 收发超时（ms）：32 字节 100 kHz 约 3 ms，留足从机拉长时钟的余量 */
 #define SEN0628_XFER_TIMEOUT_MS 10u
 
 /**

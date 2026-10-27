@@ -3,7 +3,8 @@
  * @brief I²C1 / I²C2 主机收发的薄封装：每条总线一把互斥锁、中断方式收发、出错自动恢复总线。模块前缀 i2c_bus_。
  *
  * 依据：Docs/hardware/pinmap.md §2：I²C1 = PB6 SCL / PB7 SDA（BMI323，以后加 DTS6012M 后），
- * I²C2 = PB10 SCL / PB11 SDA（SEN0628 独占）；两条都是 400 kHz（Firmware.ioc，i2c.c）。
+ * I²C2 = PB10 SCL / PB11 SDA（SEN0628 独占）；I²C1 400 kHz，I²C2 100 kHz（模块上拉 10 kΩ + 电平转换，400 kHz 上升沿不够，
+ * pinmap.md §2；Firmware.ioc，i2c.c）。
  * pinmap §3 给 I²C1/I²C2 的接收预留了 DMA1 S0/S3，但 .ioc 里还没开；目前单次最多 32 字节，
  * 用中断方式（HAL_I2C_Master_*_IT）收发、任务阻塞等信号量，CPU 不空转。以后要 DMA 时接口不变。
  *
@@ -65,7 +66,7 @@ void i2c_bus_init(void);
  * @param addr7      7 位从机地址（0x08..0x77）
  * @param buf        要写的字节
  * @param len        字节数，1..I2C_BUS_XFER_MAX
- * @param timeout_ms 等待完成的上限（ms），≥ 1；400 kHz 下每字节约 25 µs
+ * @param timeout_ms 等待完成的上限（ms），≥ 1；每字节 400 kHz 约 25 µs、100 kHz 约 90 µs
  * @return 见 i2c_bus_result_t
  *
  * 阻塞到完成或超时；只能在任务里调用，不能在中断里调用。同一总线上的调用互斥，可以多个任务同时用。

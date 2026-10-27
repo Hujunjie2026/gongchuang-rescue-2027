@@ -31,7 +31,7 @@ i2c_bus_result_t sen0628_set_8x8(void);
  * @return I2C_BUS_OK；应答长度不是 128 字节、回「失败」或包错返回 I2C_BUS_ERR；等不到应答 I2C_BUS_TIMEOUT
  *
  * 发 ALLData → 轮询状态字节直到不是 0xFF → 读命令码和长度 → 按 32 字节分块读 128 字节。
- * 128 字节在 400 kHz 下约 3 ms，加上等 RP2040 准备数据的时间。只能在任务里调用。
+ * 128 字节在 I²C2 的 100 kHz 下约 13 ms，加上等 RP2040 准备新帧的时间（实测共 20–70 ms，T13-B）。只能在任务里调用。
  */
 i2c_bus_result_t sen0628_read_8x8(uint16_t mm[SEN0628_ZONES_8X8]);
 

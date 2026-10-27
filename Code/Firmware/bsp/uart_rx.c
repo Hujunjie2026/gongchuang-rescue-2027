@@ -131,6 +131,25 @@ bool uart_rx_start(uart_port_t port)
     return start_dma(p) == HAL_OK;
 }
 
+bool uart_rx_set_baud(uart_port_t port, uint32_t baud)
+{
+    if ((unsigned)port >= UART_PORT_COUNT || rx_ports[port].stream == NULL)
+    {
+        return false;
+    }
+    rx_port_t *p = &rx_ports[port];
+    // 先停收发（阻塞式中止，DMA 也停），再按新波特率重新初始化外设（已初始化过，HAL_UART_Init 不会重做 MspInit）
+    (void)HAL_UART_Abort(p->huart);
+    p->huart->Init.BaudRate = baud;
+    if (HAL_UART_Init(p->huart) != HAL_OK)
+    {
+        return false;
+    }
+    // 旧波特率下收到的字节没有意义，清掉；调用方是唯一读者，此刻没有在等，可以复位流缓冲区
+    (void)xStreamBufferReset(p->stream);
+    return start_dma(p) == HAL_OK;
+}
+
 size_t uart_rx_read(uart_port_t port, uint8_t *buf, size_t cap, uint32_t timeout_ms)
 {
     // 该口没启动成功时不能去等一个不存在的流缓冲区；调用方会把 0 当作「没有数据」

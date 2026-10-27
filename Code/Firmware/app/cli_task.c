@@ -118,10 +118,11 @@ static const cli_cmd_t commands[] = {
     {"i2c", 0, I2C_CMD_MAX_ARGS, i2c_cmd,
      "i2c [scan|lines <1|2> | xfer <1|2> <addr> <hex|-> <delay_ms> <rdlen>]  I2C stats and bench tools"},
     {"imu", 0, SENSOR_CMD_MAX_ARGS, sensor_cmd_imu, "imu [noise <n>]  BMI323 status, latest sample, noise stats (T13)"},
-    {"tof", 0, SENSOR_CMD_MAX_ARGS, sensor_cmd_tof, "tof [noise <n>]  SEN0628 status, latest 8x8 frame, noise stats (T13)"},
+    {"tof", 0, SENSOR_CMD_MAX_ARGS, sensor_cmd_tof, "tof [noise <n> | probe <n> <ms>]  SEN0628 status, latest 8x8 frame, noise / latency stats (T13)"},
     {"param", 0, 3, sys_cmd_param, "param [set <id> <value> | save | load | defaults]  tunable parameters (W25Q16)"},
     {"wdg", 0, 1, sys_cmd_wdg, "wdg [test]  watchdog: task check-in ages, reset cause; 'test' forces an IWDG reset"},
     {"top", 0, 1, sys_cmd_top, "top [ms]  per-task CPU %, min free stack, heap, reset cause (T15)"},
+    {"hwt", 0, 2, sensor_cmd_hwt, "hwt [detect | read <ms> | rate200 | cal start|stop | zero | loopback]  HWT101 (untested, T5)"},
     {"mode", 0, 1, cmd_mode, "mode [match]  show debug/match mode; 'match' = bench test of the lock (use KEY0 in a real match)"},
 };
 static const size_t command_count = sizeof commands / sizeof commands[0];

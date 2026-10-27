@@ -83,6 +83,40 @@ void hwt101_feed(hwt101_parser_t *p, const uint8_t *buf, size_t n, hwt101_frame_
     }
 }
 
+bool hwt101_decode_gyro(const hwt101_frame_t *f, hwt101_gyro_t *out)
+{
+    if (f->type != HWT101_TYPE_GYRO)
+    {
+        return false;
+    }
+    // DATA2 = 原始 Z 角速度，DATA3 = 校准后 Z 角速度（官方协议「角速度输出」表）
+    out->raw_wz = f->d[1];
+    out->wz = f->d[2];
+    return true;
+}
+
+bool hwt101_decode_angle(const hwt101_frame_t *f, hwt101_angle_t *out)
+{
+    if (f->type != HWT101_TYPE_ANGLE)
+    {
+        return false;
+    }
+    // DATA3 = 航向角，DATA4 = 版本号（官方协议「角度输出」表）
+    out->yaw = f->d[2];
+    out->version = (uint16_t)f->d[3];
+    return true;
+}
+
+void hwt101_build_write(uint8_t reg, uint16_t val, uint8_t out[HWT101_CMD_LEN])
+{
+    // 写格式：FF AA | 寄存器 | 数据低 8 位 | 数据高 8 位（官方协议「写格式」）
+    out[0] = 0xFFu;
+    out[1] = 0xAAu;
+    out[2] = reg;
+    out[3] = (uint8_t)(val & 0xFFu);
+    out[4] = (uint8_t)(val >> 8);
+}
+
 /**
  * @brief 有符号除法四舍五入（远离 0 取半）。
  * @param num 被除数

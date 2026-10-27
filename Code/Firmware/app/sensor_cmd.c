@@ -13,7 +13,10 @@
 #include "cmsis_os.h"
 #include "log.h"
 #include "run_stats.h"
+#include "hwt101.h"
+#include "sen0628.h"
 #include "sensors.h"
+#include "time_us.h"
 
 /** imu noise 样本数范围：10 个太少算不出像样的标准差，10000 个 = 100 s 已经够长 */
 #define IMU_NOISE_MIN 10
@@ -234,6 +237,94 @@ static cli_result_t tof_noise(uint32_t n)
     return CLI_OK;
 }
 
+/** probe 的参数范围 */
+#define TOF_PROBE_N_MAX 2000
+#define TOF_PROBE_PERIOD_MAX 1000
+/** SEN0628 无测距结果时报的值（mm）：实测超出量程的测点读到 4000（T13-C） */
+#define TOF_INVALID_MM 4000u
+/** 延迟分档上限（ms）：<5、<20、<70、<150、<300、<600、≥600 */
+static const uint32_t probe_edges_ms[] = {5, 20, 70, 150, 300, 600};
+#define PROBE_BINS (sizeof probe_edges_ms / sizeof probe_edges_ms[0] + 1u)
+
+/**
+ * @brief tof probe：独占 I²C2 连续读，统计延迟、内容变化和无效点。
+ * @param n         次数
+ * @param period_ms 两次请求开始之间的间隔（ms），0 = 一读完就读下一次
+ * @return CLI_OK；暂停失败返回 CLI_ERR_HANDLER
+ */
+static cli_result_t tof_probe(uint32_t n, uint32_t period_ms)
+{
+    static uint16_t mm[SEN0628_ZONES_8X8];
+    static uint16_t prev[SEN0628_ZONES_8X8];
+    uint32_t bins[PROBE_BINS] = {0};
+    uint32_t fails = 0;
+    uint32_t changed = 0;
+    uint32_t invalid = 0;
+    uint32_t ok = 0;
+    uint32_t max_us = 0;
+    if (!tof_pause(true))
+    {
+        (void)tof_pause(false);
+        log_printf("tof probe: tof task did not pause\r\n");
+        return CLI_ERR_HANDLER;
+    }
+    uint32_t t_start = time_us();
+    uint32_t next = osKernelGetTickCount();
+    // 逐次请求：记延迟分档；内容和上一帧不同才算新帧；无效点按 4000 / 0 计
+    for (uint32_t i = 0; i < n; i++)
+    {
+        uint32_t t0 = time_us();
+        i2c_bus_result_t r = sen0628_read_8x8(mm);
+        uint32_t us = time_us() - t0;
+        if (r != I2C_BUS_OK)
+        {
+            fails++;
+        }
+        else
+        {
+            ok++;
+            max_us = us > max_us ? us : max_us;
+            uint32_t b = 0;
+            while (b < PROBE_BINS - 1u && us >= probe_edges_ms[b] * 1000u)
+            {
+                b++;
+            }
+            bins[b]++;
+            bool diff = (ok == 1u);
+            for (uint32_t z = 0; z < SEN0628_ZONES_8X8; z++)
+            {
+                diff = diff || mm[z] != prev[z];
+                invalid += (mm[z] == TOF_INVALID_MM || mm[z] == 0u) ? 1u : 0u;
+                prev[z] = mm[z];
+            }
+            changed += diff ? 1u : 0u;
+        }
+        next += period_ms;
+        int32_t wait = (int32_t)(next - osKernelGetTickCount());
+        if (wait > 0)
+        {
+            osDelay((uint32_t)wait);
+        }
+        else
+        {
+            next = osKernelGetTickCount();
+        }
+    }
+    uint32_t elapsed_ms = (time_us() - t_start) / 1000u;
+    (void)tof_pause(false);
+    log_printf("tof probe n=%" PRIu32 " period_ms=%" PRIu32 " ok=%" PRIu32 " fail=%" PRIu32 " elapsed_ms=%" PRIu32
+               " max_ms=%" PRIu32 "\r\n",
+               n, period_ms, ok, fails, elapsed_ms, max_us / 1000u);
+    log_printf("tof latency_ms <5:%" PRIu32 " <20:%" PRIu32 " <70:%" PRIu32 " <150:%" PRIu32 " <300:%" PRIu32
+               " <600:%" PRIu32 " >=600:%" PRIu32 "\r\n",
+               bins[0], bins[1], bins[2], bins[3], bins[4], bins[5], bins[6]);
+    // 新帧率 = 内容变化的帧 / 用时；无效点比例按千分比打印
+    uint32_t inv_pm = ok ? (uint32_t)((uint64_t)invalid * 1000u / ((uint64_t)ok * SEN0628_ZONES_8X8)) : 0u;
+    log_printf("tof changed_frames=%" PRIu32 " new_fps_x10=%" PRIu32 " invalid_permille=%" PRIu32 "\r\n", changed,
+               elapsed_ms ? changed * 10000u / elapsed_ms : 0u, inv_pm);
+    return CLI_OK;
+}
+
 cli_result_t sensor_cmd_tof(int argc, char *argv[])
 {
     // 不带参数：状态 + 最新一帧
@@ -261,6 +352,86 @@ cli_result_t sensor_cmd_tof(int argc, char *argv[])
     {
         return tof_noise((uint32_t)n);
     }
-    log_printf("usage: tof [noise <%d..%d>]\r\n", TOF_NOISE_MIN, TOF_NOISE_MAX);
+    // probe <n> <period_ms>
+    int32_t period = 0;
+    if (argc == 4 && strcmp(argv[1], "probe") == 0 && cli_parse_i32(argv[2], 1, TOF_PROBE_N_MAX, &n) &&
+        cli_parse_i32(argv[3], 0, TOF_PROBE_PERIOD_MAX, &period))
+    {
+        return tof_probe((uint32_t)n, (uint32_t)period);
+    }
+    log_printf("usage: tof [noise <%d..%d> | probe <n 1..%d> <period_ms 0..%d>]\r\n", TOF_NOISE_MIN, TOF_NOISE_MAX,
+               TOF_PROBE_N_MAX, TOF_PROBE_PERIOD_MAX);
+    return CLI_ERR_HANDLER;
+}
+
+/** hwt read 的时长上限（ms） */
+#define HWT_READ_MS_MAX 10000
+
+cli_result_t sensor_cmd_hwt(int argc, char *argv[])
+{
+    if (!hwt101_open())
+    {
+        log_printf("hwt: USART3 RX start failed\r\n");
+        return CLI_ERR_HANDLER;
+    }
+    // 不带参数：解析统计
+    if (argc == 1)
+    {
+        hwt101_stats_t s = hwt101_stats();
+        log_printf("hwt frames=%" PRIu32 " bad_sum=%" PRIu32 " skipped=%" PRIu32 "\r\n", s.frames, s.bad_sum, s.skipped);
+        return CLI_OK;
+    }
+    // detect：两个波特率都试
+    if (argc == 2 && strcmp(argv[1], "detect") == 0)
+    {
+        uint32_t baud = 0;
+        bool ok = hwt101_detect_baud(&baud);
+        log_printf("hwt detect %s baud=%" PRIu32 "\r\n", ok ? "ok" : "no frames at 115200 or 9600", baud);
+        return ok ? CLI_OK : CLI_ERR_HANDLER;
+    }
+    // read <ms>：收一段时间，打印帧率和最新值
+    int32_t ms = 0;
+    if (argc == 3 && strcmp(argv[1], "read") == 0 && cli_parse_i32(argv[2], 1, HWT_READ_MS_MAX, &ms))
+    {
+        hwt101_gyro_t g = {0};
+        hwt101_angle_t a = {0};
+        uint32_t n = hwt101_poll((uint32_t)ms, &g, &a);
+        int32_t wz = hwt101_gyro_mdps(g.wz);
+        int32_t yaw = hwt101_angle_cdeg(a.yaw);
+        log_printf("hwt read frames=%" PRIu32 " fps_x10=%" PRIu32 " wz_mdps=%" PRId32 " raw_wz_mdps=%" PRId32
+                   " yaw_cdeg=%" PRId32 " version=0x%04X\r\n",
+                   n, n * 10000u / (uint32_t)ms, wz, hwt101_gyro_mdps(g.raw_wz), yaw, a.version);
+        return CLI_OK;
+    }
+    // 配置类：都要求调试模式（命令行白名单已拦截比赛模式）
+    if (argc == 2 && strcmp(argv[1], "rate200") == 0)
+    {
+        bool ok = hwt101_config_200hz();
+        log_printf("hwt rate200 %s (run 'hwt detect' and 'hwt read 1000' to verify)\r\n", ok ? "sent" : "FAILED");
+        return ok ? CLI_OK : CLI_ERR_HANDLER;
+    }
+    if (argc == 3 && strcmp(argv[1], "cal") == 0 && (strcmp(argv[2], "start") == 0 || strcmp(argv[2], "stop") == 0))
+    {
+        bool start = strcmp(argv[2], "start") == 0;
+        bool ok = hwt101_gyro_cal(start);
+        log_printf("hwt cal %s %s\r\n", argv[2], ok ? "sent" : "FAILED");
+        return ok ? CLI_OK : CLI_ERR_HANDLER;
+    }
+    if (argc == 2 && strcmp(argv[1], "zero") == 0)
+    {
+        bool ok = hwt101_zero_yaw();
+        log_printf("hwt zero %s\r\n", ok ? "sent" : "FAILED");
+        return ok ? CLI_OK : CLI_ERR_HANDLER;
+    }
+    if (argc == 2 && strcmp(argv[1], "loopback") == 0)
+    {
+        uint32_t a = 0;
+        uint32_t b = 0;
+        bool ok = hwt101_loopback_test(&a, &b);
+        log_printf("hwt loopback %s: 115200 %" PRIu32 "/6, 9600 %" PRIu32 "/6 (needs PD8-PD9 jumper)\r\n",
+                   ok ? "PASS" : "FAIL", a, b);
+        return ok ? CLI_OK : CLI_ERR_HANDLER;
+    }
+    log_printf("usage: hwt [detect | read <ms> | rate200 | cal start|stop | zero | loopback]\r\n");
     return CLI_ERR_HANDLER;
 }

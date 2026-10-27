@@ -74,6 +74,7 @@ set(FW_USER_SOURCES
     devices/bmi323_calc.c
     devices/encoder.c
     devices/encoder_calc.c
+    devices/hwt101.c
     devices/motor.c
     devices/motor_calc.c
     devices/nrf24.c

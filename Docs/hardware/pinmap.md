@@ -42,12 +42,12 @@ LCD（FSMC）、外扩 SRAM（未焊）、DCMI 摄像头接口不使用，其引
 | 备用舵机 | TIM9 CH2 | PE6 | 3.3 V | 预留 |
 | PC 调试 / CLI | USART1 | PA9 TX / PA10 RX | — | 板载 CH340；**DTR/RTS 接复位与 BOOT0** |
 | MaixCAM2 链路 | USART2 | PD5 TX / PD6 RX（预留 PD3 CTS / PD4 RTS） | 3.3 V | 经 MIXHUB 串口 A；MIXHUB 的 VO 跳线设为 3.3 V |
-| HWT101 | USART3 | PD8 TX / PD9 RX | 3.3 V | 最高 500 Hz |
+| HWT101 | USART3 | PD8 TX / PD9 RX | **5 V**（D157B 5V 排针；PD8/PD9 为 FT 引脚，power.md §2.2） | 最高 500 Hz；本车设 200 Hz；默认波特率 115200 或 9600（资料矛盾，驱动两个都试） |
 | DTS6012M 左 | UART4 | PA0 TX / PA1 RX | 3.3 V | 默认 921600（社区驱动库，待官方手册核实） |
 | DTS6012M 右 | USART6 | PG14 TX / PG9 RX | 3.3 V | 同上 |
 | DTS6012M 后 + BMI323 | I²C1 | PB6 SCL / PB7 SDA | 3.3 V | 400 kHz；DTS 的 I²C 地址需先用 UART 指令设置 |
 | BMI323 中断 | EXTI6 / EXTI7 | PF6 / PF7 | 3.3 V | INT1 冲击 / INT2 备用 |
-| VL53L7CX（SEN0628） | I²C2 | PB10 SCL / PB11 SDA | 3.3 V | 独占；地址 0x33（可选 0x30–0x33） |
+| VL53L7CX（SEN0628） | I²C2 | PB10 SCL / PB11 SDA | 3.3 V | 独占；地址 0x33（可选 0x30–0x33）；**100 kHz**（2026-10-28 从 400 kHz 降下来：SEN0628 板上 SDA/SCL 经 10 kΩ 上拉到 VIN、中间有 2N7002 电平转换（模块原理图），上升时间约 10 kΩ × 100 pF ≈ 1 µs，超过 400 kHz 的 300 ns 上限（UM10204 Table 10），只满足 100 kHz 的 1000 ns；实测 400 kHz 时按 66 ms 周期读 300 次失败 171 次（总线错误），100 kHz 时 300 次全部成功（T13-B）） |
 | GT-24（nRF24L01P+PA+LNA） | SPI1 + EXTI8 | PB3 / PB5 / PB4，CE PG6，CSN PG7，IRQ PG8 | 3.3 V | **杜邦线按信号名接，禁止直插 J8** |
 | W25Q16 | SPI1 | 片选 PB14 | — | 存放标定数据和参数 |
 | TF 卡 | SDIO 4 位 | PC8–PC12、PD2 | — | 比赛全程记录 |
