@@ -49,10 +49,12 @@ set(FW_USER_SOURCES
     app/heartbeat.c
     app/i2c_cmd.c
     app/nrf_cmd.c
+    app/params.c
     app/safety_task.c
     app/selftest.c
     app/sensor_cmd.c
     app/sensors.c
+    app/sys_cmd.c
     app/telemetry.c
     app/uart_loop.c
     app/vision_link.c
@@ -85,9 +87,13 @@ set(FW_USER_SOURCES
     protocol/maix_link.c
     protocol/maix_msg.c
     protocol/nrf_msg.c
+    protocol/hwt101_parse.c
+    protocol/param_blob.c
     protocol/time_sync.c
     estimation/run_stats.c
     safety/match_lock.c
+    safety/wdg_monitor.c
+    control/speed_pi.c
 )
 
 # Add sources to executable
@@ -108,6 +114,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     protocol
     safety
     estimation
+    control
 )
 
 # Add project symbols (macros)
