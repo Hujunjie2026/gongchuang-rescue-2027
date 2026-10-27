@@ -78,3 +78,9 @@
 - 只在资料缺失、互相矛盾或需要多处来源拼起来时才写 `Docs/research/<主题>.md`；能直接查到一手出处的参数，在代码注释和 INDEX.md 注明出处即可，不另写文档。
 - 结果写成一个带出处的 Markdown 文件，放在 `Docs/research/<主题>.md`。核实过的器件参数还要同步更新到 [`Docs/datasheets/INDEX.md`](../datasheets/INDEX.md)。
 - 资料原件（PDF 等）不放进仓库，只记录在哪里能找到。
+- **先看本地资料夹**：`元器件资料/<器件>/` 里以 `_官方资料整理.md`、`_串口协议.md`、`_规格书.md` 结尾的文件，是官方网页的本地副本（含来源链接和抓取日期），优先读它们，不要重复上网抓。官方驱动库源码在同目录的 `DFRobot_*.zip`。
+- **网页抓不到正文时**：
+  - 维特智能（语雀）：在链接后加 `/markdown?plain=true&linebreak=false&anchor=false` 可以拿到全文。
+  - DFRobot 中文 wiki：正文由 JavaScript 加载，普通抓取只拿到导航栏，需要用浏览器读取，或者直接读本地副本。
+  - GitHub 官方库：`git clone --depth 1` 读源码，协议细节以源码为准。
+- 新抓到的官方资料，整理成带来源和抓取日期的 Markdown 存进 `元器件资料/<器件>/`，下次直接读本地。
