@@ -27,6 +27,7 @@
 #include "main.h"
 #include "motor.h"
 #include "nrf24.h"
+#include "params.h"
 #include "safety_task.h"
 #include "sensors.h"
 #include "telemetry.h"
@@ -58,6 +59,7 @@ void app_start(void)
     log_init();
     spi1_init();
     i2c_bus_init();
+    params_init();
     nrf24_create_lock();
     uart_tx_init();
 

@@ -168,6 +168,15 @@ standard names. */
 
 /* USER CODE BEGIN Defines */
 /* Section where parameter definitions can be added (for instance, to override default ones in FreeRTOS.h) */
+/* 任务运行时间统计（命令行 top 用，Docs/tests/measurement-guide.md T15）：直接用 TIM2 的 1 MHz 32 位计数
+ * （bsp/time_us.h，time_init() 里启动），不另占定时器。计数 71.6 min 回绕一次；top 只用两次快照之差
+ * （无符号减法），窗口远小于 71 min，回绕不影响结果。 */
+#if defined(__ICCARM__) || defined(__CC_ARM) || defined(__GNUC__)
+extern uint32_t time_us(void);
+#endif
+#define configGENERATE_RUN_TIME_STATS 1
+#define portCONFIGURE_TIMER_FOR_RUN_TIME_STATS() /* TIM2 已由 time_init() 启动，这里不用做事 */
+#define portGET_RUN_TIME_COUNTER_VALUE() time_us()
 /* USER CODE END Defines */
 
 #endif /* FREERTOS_CONFIG_H */

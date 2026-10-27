@@ -224,6 +224,9 @@ static void vision_link_task(void *argument)
 
     for (;;)
     {
+        // 每轮向 safety 任务报到（打开时一轮 ≤ 10 ms，关闭时 VLINK_IDLE_MS）
+        safety_wdg_checkin(WDG_TASK_VISION);
+
         // 关闭（或接收没启动成功）时不碰 USART2，把它让给台架测试
         if (!vlink_enabled || !rx_ok)
         {

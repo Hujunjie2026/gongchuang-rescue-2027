@@ -24,7 +24,7 @@ typedef enum
  *
  * 每 250 ms 运行一次：LED0 调试模式 1 Hz 闪烁、比赛模式 2 Hz 闪烁；按最近一次自检结果更新 LED1。
  * 比赛模式下忽略 led 命令的手动状态，两个 LED 一律自动控制。
- * safety 任务接管喂狗之前，也由它每 250 ms 喂一次 IWDG（最短超时 1.02 s）。
+ * 每轮向 safety 任务报到（WDG_TASK_HEARTBEAT）；喂狗由 safety 任务负责（safety/wdg_monitor.h）。
  * 同时调用 time_us64()，保证它每 71 分钟内至少被调用一次（见 time_us.h）。永不返回。
  */
 void heartbeat_task(void *argument);

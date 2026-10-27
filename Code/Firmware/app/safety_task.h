@@ -27,6 +27,32 @@
 
 #include "match_lock.h"
 
+#include "wdg_monitor.h"
+
+/**
+ * @brief 被监视的任务报到（喂狗规则见 safety/wdg_monitor.h）。
+ * @param task 任务
+ *
+ * 在各任务主循环里、以及任何可能超过时限的阻塞等待里调用。任意任务可调，不能在中断里调用。
+ */
+void safety_wdg_checkin(wdg_task_t task);
+
+/**
+ * @brief 台架测试：打开永不报到的假任务，timeout_ms 后停止喂狗，IWDG 随后复位芯片（`wdg test`）。
+ * @param timeout_ms 时限（ms），> 0
+ *
+ * 只用于验证「卡死 → 停止喂狗 → 复位 → 启动时报出卡死任务」整条链路。命令行已在比赛模式下拒绝。
+ */
+void safety_wdg_arm_test(uint32_t timeout_ms);
+
+/**
+ * @brief 各被监视任务距上次报到的时间（ms），命令行 `wdg` 打印用。
+ * @param age_ms 输出 WDG_TASK_COUNT 个；不监视的任务填 UINT32_MAX
+ *
+ * 任意任务可调。
+ */
+void safety_wdg_ages(uint32_t age_ms[WDG_TASK_COUNT]);
+
 /**
  * @brief 创建 safety 任务。
  *

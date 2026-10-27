@@ -13,6 +13,7 @@
 #include "cmsis_os.h"
 #include "log.h"
 #include "main.h"
+#include "safety_task.h"
 #include "sen0628.h"
 #include "time_us.h"
 
@@ -21,6 +22,8 @@
 /** IMU 角速度量程：±1000 dps（代码 3）。小车原地转约 300 dps，碰撞时更大，留余量 */
 #define IMU_GYR_RANGE_CODE 3u
 
+/** SEN0628 设模式后分段等待的步长（ms），每段向 safety 任务报到 */
+#define TOF_SETTLE_STEP_MS 100u
 /** 任务栈：log_printf 栈帧 + vsnprintf 约 1 KB，tof 另有 128 字节接收缓冲和 64 × 2 字节距离，取 2 KB */
 #define SENSOR_STACK_BYTES (512u * 4u)
 
@@ -122,6 +125,7 @@ static void imu_task(void *argument)
     for (;;)
     {
         // 离线：识别 + 配置，失败就过一会儿再试（传感器可能还没上电，不是致命错误）
+        safety_wdg_checkin(WDG_TASK_IMU);
         bmi323_id_t id = {0};
         count(&imu_st.init_tries);
         i2c_bus_result_t r = bmi323_probe(&id);
@@ -151,6 +155,7 @@ static void imu_task(void *argument)
         uint32_t next = osKernelGetTickCount();
         while (fails < SENSOR_FAIL_LIMIT)
         {
+            safety_wdg_checkin(WDG_TASK_IMU);
             next += IMU_PERIOD_MS;
             bmi323_raw_t raw;
             uint32_t t0 = time_us();
@@ -212,6 +217,7 @@ static void tof_task(void *argument)
     for (;;)
     {
         // 离线：在线检测 + 设模式；失败就过一会儿再试
+        safety_wdg_checkin(WDG_TASK_TOF);
         count(&tof_st.init_tries);
         i2c_bus_result_t r = sen0628_present() ? sen0628_set_8x8() : I2C_BUS_NACK;
         if (r != I2C_BUS_OK)
@@ -227,7 +233,12 @@ static void tof_task(void *argument)
         }
         // 模式设置成功后等它生效（库 setRangingMode 成功后等 5 s）
         set_state(&tof_st, SENSOR_SETTLING);
-        osDelay(SEN0628_MODE_SETTLE_MS);
+        // 5 s 超过看门狗时限，分段等、每段报到
+        for (uint32_t w = 0; w < SEN0628_MODE_SETTLE_MS; w += TOF_SETTLE_STEP_MS)
+        {
+            safety_wdg_checkin(WDG_TASK_TOF);
+            osDelay(TOF_SETTLE_STEP_MS);
+        }
         log_printf("[tof] SEN0628 online: 8x8, every %u ms\r\n", (unsigned)TOF_PERIOD_MS);
         logged_offline = false;
         set_state(&tof_st, SENSOR_ONLINE);
@@ -237,6 +248,7 @@ static void tof_task(void *argument)
         uint32_t next = osKernelGetTickCount();
         while (fails < SENSOR_FAIL_LIMIT)
         {
+            safety_wdg_checkin(WDG_TASK_TOF);
             next += TOF_PERIOD_MS;
             uint32_t t0 = time_us();
             r = sen0628_read_8x8(mm);

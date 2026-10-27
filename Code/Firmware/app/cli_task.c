@@ -17,20 +17,23 @@
 #include "encoder_calc.h"
 #include "fw_version.h"
 #include "heartbeat.h"
+#include "i2c_cmd.h"
 #include "line_asm.h"
 #include "log.h"
 #include "motor.h"
-#include "i2c_cmd.h"
 #include "nrf24.h"
 #include "nrf_cmd.h"
-#include "sensor_cmd.h"
+#include "params.h"
 #include "safety_task.h"
 #include "selftest.h"
+#include "sensor_cmd.h"
+#include "sys_cmd.h"
 #include "sysboot.h"
 #include "time_us.h"
 #include "uart_loop.h"
 #include "uart_rx.h"
 #include "vision_link.h"
+#include "wdg_monitor.h"
 
 /** 上电后等多久再做自检（ms）：要大于 nRF24L01+ 上电复位时间 TPOR 最大 100 ms
  *  （数据手册 §5.7 Table 14），多留 50 ms 给 GT-24 的供电爬升 */
@@ -111,11 +114,14 @@ static const cli_cmd_t commands[] = {
     {"vlink", 0, 1, cmd_vlink, "vlink [on|off|reset]  MaixCAM2 link stats (USART2, see T12-B)"},
     {"reboot", 0, 1, cmd_reboot, "reboot [boot]  software reset; 'boot' enters system bootloader"},
     {"nrf", 0, NRF_CMD_MAX_ARGS, nrf_cmd,
-     "nrf [on|off|cfg|scan|listen|send|reg ...]  nRF link stats and bench tools (see README)"},
+     "nrf [on|off|reset|burst|arc|cfg|scan|listen|send|reg ...]  nRF link stats and bench tools (see README)"},
     {"i2c", 0, I2C_CMD_MAX_ARGS, i2c_cmd,
      "i2c [scan|lines <1|2> | xfer <1|2> <addr> <hex|-> <delay_ms> <rdlen>]  I2C stats and bench tools"},
     {"imu", 0, SENSOR_CMD_MAX_ARGS, sensor_cmd_imu, "imu [noise <n>]  BMI323 status, latest sample, noise stats (T13)"},
     {"tof", 0, SENSOR_CMD_MAX_ARGS, sensor_cmd_tof, "tof [noise <n>]  SEN0628 status, latest 8x8 frame, noise stats (T13)"},
+    {"param", 0, 3, sys_cmd_param, "param [set <id> <value> | save | load | defaults]  tunable parameters (W25Q16)"},
+    {"wdg", 0, 1, sys_cmd_wdg, "wdg [test]  watchdog: task check-in ages, reset cause; 'test' forces an IWDG reset"},
+    {"top", 0, 1, sys_cmd_top, "top [ms]  per-task CPU %, min free stack, heap, reset cause (T15)"},
     {"mode", 0, 1, cmd_mode, "mode [match]  show debug/match mode; 'match' = bench test of the lock (use KEY0 in a real match)"},
 };
 static const size_t command_count = sizeof commands / sizeof commands[0];
@@ -622,9 +628,15 @@ void cli_task(void *argument)
     // 第 2 步：启动信息。能看到这一行，就说明主控、时钟、USART1 TX DMA 和 FreeRTOS 调度都在工作
     log_printf("\r\n=== gongchuang-rescue firmware %s (built %s %s) ===\r\n", FW_VERSION, __DATE__,
                __TIME__);
+    // 复位原因与看门狗复位次数（sysboot.h）：看门狗咬过一眼就能看出来
+    int stalled = sysboot_wdg_note();
+    log_printf("reset=%s iwdg_resets=%lu stalled=%s\r\n", sysboot_reset_cause(),
+               (unsigned long)sysboot_iwdg_resets(), stalled >= 0 ? wdg_task_name(stalled) : "none");
 
     // 第 3 步：等过 nRF24L01+ 的上电复位时间，再自动自检一次
     osDelay(CLI_SELFTEST_DELAY_MS);
+    // 参数从 W25Q16 读回（telemetry 任务等自检做完才配置射频，所以重发次数等参数在那之前就绪）
+    log_printf("[params] %s\r\n", params_load() ? "loaded from flash" : "no record in flash, using defaults");
     selftest_run();
 
     // 接收没启动成功（只可能是堆不够）：报告后就此休眠，不进入读命令的循环，避免空转占 CPU

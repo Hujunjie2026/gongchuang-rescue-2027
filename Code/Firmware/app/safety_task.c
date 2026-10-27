@@ -7,9 +7,11 @@
 #include <inttypes.h>
 
 #include "cmsis_os.h"
+#include "iwdg.h"
 #include "log.h"
 #include "main.h"
 #include "motor.h"
+#include "sysboot.h"
 #include "telemetry.h"
 #include "time_us.h"
 #include "vision_link.h"
@@ -31,6 +33,8 @@ static volatile run_mode_t published_mode = MODE_DEBUG;
 static volatile uint64_t match_start_us;
 /** 命令行 `mode match` 的请求标志：别的任务置位，safety 任务清零并执行 */
 static volatile bool force_requested;
+/** 任务存活监视（各任务写自己的报到时刻，safety 任务读） */
+static wdg_monitor_t wdg;
 
 static const osThreadAttr_t safety_attr = {
     .name = "safety",
@@ -62,7 +66,34 @@ static void on_enter_match(bool by_key)
 }
 
 /**
- * @brief safety 任务主体：每 1 ms 采样一次 KEY0，推进比赛模式锁。
+ * @brief 每 WDG_FEED_PERIOD_MS 检查一次：全部任务按时报到才喂独立看门狗；有任务卡死就停止喂狗。
+ * @param now 当前节拍（ms）
+ *
+ * 停止喂狗后 IWDG 在 1.02–2.82 s 内复位芯片（Core/Src/iwdg.c）。卡死的任务编号先写进 .noinit，
+ * 复位后启动信息里打印出来；日志只打一次（之后的 log_printf 可能来不及发完，不依赖它）。只在 safety 任务里调用。
+ */
+static void wdg_service(uint32_t now)
+{
+    static bool noted;
+    int stalled = wdg_first_stalled(&wdg, now);
+    // 全部按时：喂狗（重装计数器，RM0090 §19.3.2 写 KR = 0xAAAA）
+    if (stalled < 0)
+    {
+        HAL_IWDG_Refresh(&hiwdg);
+        return;
+    }
+    // 有任务卡死：只记录一次，然后不再喂狗，等 IWDG 复位
+    if (!noted)
+    {
+        noted = true;
+        sysboot_wdg_note_set((uint32_t)stalled);
+        log_printf("[safety] task '%s' stalled, watchdog feeding stopped (reset within 3 s)\r\n",
+                   wdg_task_name(stalled));
+    }
+}
+
+/**
+ * @brief safety 任务主体：每 1 ms 采样一次 KEY0，推进比赛模式锁；每 100 ms 检查任务存活并喂狗。
  * @param argument 未用
  *
  * 永不返回。
@@ -72,6 +103,7 @@ static void safety_task(void *argument)
     (void)argument;
     match_lock_init(&lock);
     uint32_t next_tick = osKernelGetTickCount();
+    uint32_t next_wdg = next_tick;
 
     for (;;)
     {
@@ -99,6 +131,14 @@ static void safety_task(void *argument)
             }
         }
 
+        // 看门狗：每 WDG_FEED_PERIOD_MS 检查一次
+        uint32_t now = osKernelGetTickCount();
+        if ((int32_t)(now - next_wdg) >= 0)
+        {
+            next_wdg = now + WDG_FEED_PERIOD_MS;
+            wdg_service(now);
+        }
+
         // on_enter_match 会等日志锁和链路锁，可能耽误几个节拍；osDelayUntil 对已过去的时刻立即返回，
         // 不重新对齐的话接下来会连跑几轮不让出 CPU。所以从当前时刻重新排程
         if (entered)
@@ -110,9 +150,32 @@ static void safety_task(void *argument)
 
 void safety_start(void)
 {
+    // 先初始化监视状态（带上电宽限），再建任务：别的任务一开始报到，写的就是已初始化的表
+    wdg_init(&wdg, osKernelGetTickCount());
     if (osThreadNew(safety_task, NULL, &safety_attr) == NULL)
     {
         Error_Handler();
+    }
+}
+
+void safety_wdg_checkin(wdg_task_t task)
+{
+    wdg_checkin(&wdg, task, osKernelGetTickCount());
+}
+
+void safety_wdg_arm_test(uint32_t timeout_ms)
+{
+    wdg_arm_test(&wdg, osKernelGetTickCount(), timeout_ms);
+}
+
+void safety_wdg_ages(uint32_t age_ms[WDG_TASK_COUNT])
+{
+    uint32_t now = osKernelGetTickCount();
+    // 宽限期内报到时刻在未来，年龄按 0 显示
+    for (int i = 0; i < (int)WDG_TASK_COUNT; i++)
+    {
+        int32_t age = (int32_t)(now - wdg.last_ms[i]);
+        age_ms[i] = (wdg.timeout_ms[i] == 0u) ? UINT32_MAX : (age > 0 ? (uint32_t)age : 0u);
     }
 }
 

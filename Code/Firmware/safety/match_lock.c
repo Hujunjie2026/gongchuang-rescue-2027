@@ -23,7 +23,7 @@ typedef struct
  *  enc 会取走编码器增量（encoder_read_delta 只能有一个读者，比赛中归控制任务），
  *  selftest 会改写 GT-24 的 TX_ADDR 打断无线链路 */
 static const gate_entry_t match_cli_allow[] = {
-    {"help", 1}, {"ver", 1}, {"uptime", 1}, {"bat", 1}, {"mode", 1}, {"vlink", 1}, {"nrf", 1}, {"i2c", 1}, {"imu", 1}, {"tof", 1},
+    {"help", 1}, {"ver", 1}, {"uptime", 1}, {"bat", 1}, {"mode", 1}, {"vlink", 1}, {"nrf", 1}, {"i2c", 1}, {"imu", 1}, {"tof", 1}, {"top", 1}, {"wdg", 1}, {"param", 1},
 };
 
 void match_lock_init(match_lock_t *m)
