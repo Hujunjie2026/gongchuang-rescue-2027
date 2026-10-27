@@ -10,7 +10,9 @@
  *
  * 上电顺序（用户 2026-10-27 要求）：传感器由 GOD6 供电，先插 USB 再开 D157B 时主控先运行、
  * 传感器约 100 ms 后才上电（GOD6 启动延时典型 100 ms，power.md §2.1）。所以初始化失败不是致命错误：
- * 任务每 SENSOR_RETRY_MS 重试一次，一直到在线；在线后连续 SENSOR_FAIL_LIMIT 次读失败就回到离线重试。
+ * 任务每 SENSOR_RETRY_MS 重试一次，一直到在线；连续 SENSOR_BACKOFF_AFTER 次失败后改为每 SENSOR_RETRY_SLOW_MS 一次
+ * （传感器不在或接线有问题时，少折腾总线：2026-10-27 I²C2 的两根线被外部推挽顶在高电平，每次重试主控都要和它对拉）。
+ * 在线后连续 SENSOR_FAIL_LIMIT 次读失败就回到离线重试。
  * 状态变化时打印一行日志，重试过程中不刷屏。
  */
 #ifndef SENSORS_H
@@ -64,8 +66,12 @@ typedef struct
 /** 点阵激光读取周期（ms）：约 15 Hz。DS13865 Rev 6 p.3 只写「最高 60 Hz」；8×8 模式最高 15 Hz 出自 ST UM3038
  *  （待核实）；实际帧率由板上 RP2040 固件决定，读快了只会读到重复帧（统计 dups，T13） */
 #define TOF_PERIOD_MS 66u
-/** 离线时的重试间隔（ms） */
+/** 离线时的重试间隔（ms）：覆盖「主控先上电、传感器约 100 ms 后才上电」的情况 */
 #define SENSOR_RETRY_MS 500u
+/** 连续失败多少次后放慢重试（10 次 = 5 s，足够等传感器上电） */
+#define SENSOR_BACKOFF_AFTER 10u
+/** 放慢后的重试间隔（ms） */
+#define SENSOR_RETRY_SLOW_MS 10000u
 /** 在线时连续读失败多少次判为掉线 */
 #define SENSOR_FAIL_LIMIT 5u
 

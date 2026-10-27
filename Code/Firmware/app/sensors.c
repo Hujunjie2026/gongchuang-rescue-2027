@@ -111,6 +111,22 @@ static void note_read(sensor_stats_t *st, uint32_t us, bool dup)
 }
 
 /**
+ * @brief 离线重试前等待：前 SENSOR_BACKOFF_AFTER 次等 SENSOR_RETRY_MS，之后等 SENSOR_RETRY_SLOW_MS；分段等、每段向 safety 报到。
+ * @param task  看门狗里的任务编号
+ * @param tries 连续失败次数（含这一次），≥ 1
+ */
+static void retry_wait(wdg_task_t task, uint32_t tries)
+{
+    uint32_t ms = (tries < SENSOR_BACKOFF_AFTER) ? SENSOR_RETRY_MS : SENSOR_RETRY_SLOW_MS;
+    // 每段 SENSOR_RETRY_MS，比看门狗时限（imu 1 s、tof 2 s）短
+    for (uint32_t w = 0; w < ms; w += SENSOR_RETRY_MS)
+    {
+        safety_wdg_checkin(task);
+        osDelay(SENSOR_RETRY_MS);
+    }
+}
+
+/**
  * @brief imu 任务：识别 + 配置 BMI323，之后 100 Hz 读取。
  * @param argument 未用
  *
@@ -121,6 +137,7 @@ static void imu_task(void *argument)
     (void)argument;
     bmi323_raw_t prev = {0};
     bool logged_offline = false;
+    uint32_t tries = 0;
 
     for (;;)
     {
@@ -138,13 +155,15 @@ static void imu_task(void *argument)
             // 只在第一次失败时打印，重试过程中不刷屏
             if (!logged_offline)
             {
-                log_printf("[imu] BMI323 not ready (%s), retrying every %u ms\r\n", i2c_bus_result_str(r),
-                           (unsigned)SENSOR_RETRY_MS);
+                log_printf("[imu] BMI323 not ready (%s), retrying every %u ms (every %u s after %u tries)\r\n",
+                           i2c_bus_result_str(r), (unsigned)SENSOR_RETRY_MS, (unsigned)(SENSOR_RETRY_SLOW_MS / 1000u),
+                           (unsigned)SENSOR_BACKOFF_AFTER);
                 logged_offline = true;
             }
-            osDelay(SENSOR_RETRY_MS);
+            retry_wait(WDG_TASK_IMU, ++tries);
             continue;
         }
+        tries = 0;
         log_printf("[imu] BMI323 online: pid=0x%04X fw=0x%04X, +-8 g, +-1000 dps, %u Hz\r\n", id.pid, id.fw,
                    (unsigned)(1000u / IMU_PERIOD_MS));
         logged_offline = false;
@@ -213,6 +232,7 @@ static void tof_task(void *argument)
     (void)argument;
     static uint16_t mm[SEN0628_ZONES_8X8]; // 放静态区，省任务栈；只有本任务访问
     bool logged_offline = false;
+    uint32_t tries = 0;
 
     for (;;)
     {
@@ -225,13 +245,15 @@ static void tof_task(void *argument)
         {
             if (!logged_offline)
             {
-                log_printf("[tof] SEN0628 not ready (%s), retrying every %u ms\r\n", i2c_bus_result_str(r),
-                           (unsigned)SENSOR_RETRY_MS);
+                log_printf("[tof] SEN0628 not ready (%s), retrying every %u ms (every %u s after %u tries)\r\n",
+                           i2c_bus_result_str(r), (unsigned)SENSOR_RETRY_MS, (unsigned)(SENSOR_RETRY_SLOW_MS / 1000u),
+                           (unsigned)SENSOR_BACKOFF_AFTER);
                 logged_offline = true;
             }
-            osDelay(SENSOR_RETRY_MS);
+            retry_wait(WDG_TASK_TOF, ++tries);
             continue;
         }
+        tries = 0;
         // 模式设置成功后等它生效（库 setRangingMode 成功后等 5 s）
         set_state(&tof_st, SENSOR_SETTLING);
         // 5 s 超过看门狗时限，分段等、每段报到
