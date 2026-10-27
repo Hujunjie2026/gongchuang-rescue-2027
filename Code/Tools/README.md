@@ -27,6 +27,9 @@ ser.open()
 | `uart_loop.py` | 经 MIXHUB 串口 A 与主控 USART2 双向互发 CRC 数据包，统计两个方向的丢字节和错误（T12-A） |
 | `loop_pkt.py` | 回环测试包的 CRC、编码、解析（与固件 `protocol/loop_pkt.c` 同格式，共用金标准向量） |
 | `maix_sim.py` | 用 `Code/Vision/link` 扮演 MaixCAM2，与主控 vision_link 任务按协议双向收发，统计丢帧、往返延迟、时钟漂移（T12-B） |
+| `nrf_term.py` | nRF 遥测终端：经 USB_24RF 显示车上遥测；`--ping` 测往返时间和丢包，`--burst` 测吞吐量，`--param-get/--param-set/--drive` 发上行消息（T7） |
+| `nrf_msg.py` | nRF 链路消息的打包解包（与固件 `protocol/nrf_msg.c` 同规格，共用金标准向量）；帧层用 `Code/Vision/link/maix_link.py` |
+| `nrf_probe.py` | nRF 空中参数摸底实验：GT-24 逐个组合收发，找出 USB_24RF 没有公开的参数；`scan` 做 RPD 信道扫描（T7） |
 | `flash.py` | 一条命令：编译 → 进 Bootloader（`reboot boot`，失败时 DTR/RTS）→ 烧录 → Go → 读启动日志，见 `Code/Firmware/README.md` §7.1 |
 
 电脑端测试：`.venv\Scripts\python -m pytest tests`。

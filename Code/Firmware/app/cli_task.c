@@ -21,6 +21,7 @@
 #include "log.h"
 #include "motor.h"
 #include "nrf24.h"
+#include "nrf_cmd.h"
 #include "safety_task.h"
 #include "selftest.h"
 #include "sysboot.h"
@@ -107,6 +108,8 @@ static const cli_cmd_t commands[] = {
     {"uart", 4, 4, cmd_uart, "uart loop <2|3> <bytes> <rounds>  CRC packet stress test (see T12)"},
     {"vlink", 0, 1, cmd_vlink, "vlink [on|off|reset]  MaixCAM2 link stats (USART2, see T12-B)"},
     {"reboot", 0, 1, cmd_reboot, "reboot [boot]  software reset; 'boot' enters system bootloader"},
+    {"nrf", 0, NRF_CMD_MAX_ARGS, nrf_cmd,
+     "nrf [on|off|cfg|scan|listen|send|reg ...]  nRF link stats and bench tools (see README)"},
     {"mode", 0, 1, cmd_mode, "mode [match]  show debug/match mode; 'match' = bench test of the lock (use KEY0 in a real match)"},
 };
 static const size_t command_count = sizeof commands / sizeof commands[0];

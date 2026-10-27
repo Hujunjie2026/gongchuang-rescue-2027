@@ -142,7 +142,7 @@ Code/Firmware/
   ctest --test-dir Code/Firmware/build/tests --output-on-failure
   ```
   构建目录放在 `Code/Firmware/build/` 下，已被 `.gitignore` 排除。
-- 目前已有的测试：`test_cli`（命令行参数拆分、命令匹配、把关函数）、`test_match_lock`（一键启动消抖、比赛模式命令白名单、nRF 把关）、`test_line_asm`（串口字节流切行）、`test_motor_calc`（电机占空比 → TIM1 比较值）、`test_encoder_calc`（编码器 16 位回绕增量、计数 → rpm）、`test_battery_calc`（ADC → 电池电压）、`test_crc16`（CRC-16/CCITT-FALSE）、`test_loop_pkt`（串口回环测试包编码与解析）、`test_maix_link`（MaixCAM2 帧编码与解析，解析器场景读 `protocol/vectors/maix_parse.txt`，与 Python 端共用）、`test_maix_msg`（各消息打包解包）、`test_time_sync`（时钟偏移估计）。
+- 目前已有的测试：`test_nrf_msg`（nRF 消息打包解包、无线包长度字节、上行把关，向量 `protocol/vectors/nrf_msgs.txt` 与 Python 共用）、`test_cli`（命令行参数拆分、命令匹配、把关函数、十六进制参数）、`test_match_lock`（一键启动消抖、比赛模式命令白名单、nRF 把关）、`test_line_asm`（串口字节流切行）、`test_motor_calc`（电机占空比 → TIM1 比较值）、`test_encoder_calc`（编码器 16 位回绕增量、计数 → rpm）、`test_battery_calc`（ADC → 电池电压）、`test_crc16`（CRC-16/CCITT-FALSE）、`test_loop_pkt`（串口回环测试包编码与解析）、`test_maix_link`（MaixCAM2 帧编码与解析，解析器场景读 `protocol/vectors/maix_parse.txt`，与 Python 端共用）、`test_maix_msg`（各消息打包解包）、`test_time_sync`（时钟偏移估计）。
 - 金标准测试向量放在 `protocol/vectors/`，C 测试和 `Code/Tools/tests/` 的 Python 测试共用同一份文件。
 - 驱动里能在电脑上测的纯计算放在单独的 `*_calc.c`（不 include HAL），HAL 适配层（`motor.c`、`encoder.c`、`battery.c`）走台架实测。
 - 测哪些 seam 先和用户确认，见 `Docs/agents/skills.md` 第 1 节。
@@ -255,6 +255,7 @@ python Code/Tools/flash.py --port COM3 --no-build
 | `uart loop <2\|3> <bytes> <rounds>` | **台架调试用**：串口双向 CRC 包压力测试，结果一行 key=value；USART2 配合 `Code/Tools/uart_loop.py`，USART3 用 PD8↔PD9 自环（Docs/tests/measurement-guide.md T12-A） |
 | `vlink [on\|off\|reset]` | MaixCAM2 链路（vision_link 任务，USART2）的统计：帧、丢帧、各消息计数、往返延迟、时钟偏移；`off` 把 USART2 让给 `uart loop 2`（T12-B） |
 | `reboot [boot]` | 软件复位；带 `boot` 时进入系统 Bootloader（`flash.py` 用，见 §7.1） |
+| `nrf [on\|off\|reset\|burst\|cfg\|scan\|listen\|send\|reg ...]` | nRF 链路（telemetry 任务）统计；`on/off` 开关链路，`burst <ms>` 吞吐量测试；`cfg/scan/listen/send/reg` 是直接操作 GT-24 的实验命令，要先 `nrf off`。子命令说明见 [`app/nrf_cmd.h`](app/nrf_cmd.h)，链路见 [`nrf-link.md`](../../Docs/protocols/nrf-link.md)、实测 T7 |
 | `mode [match]` | 显示运行模式（比赛模式还显示一键启动以来的毫秒数）；`mode match` 不经 KEY0 进入比赛模式，**只用于台架测试比赛模式锁**，比赛时只用 KEY0 |
 
 **电机安全**（第二批起，详见 [`devices/motor.h`](devices/motor.h)）：
@@ -267,7 +268,8 @@ python Code/Tools/flash.py --port COM3 --no-build
 - 一键启动 = KEY0（PB9）：上电后先稳定松开 200 ms 才「上膛」，然后按下 ≥ 30 ms、**松开** ≥ 30 ms 时进入比赛模式。在松手时启动，启动那一刻手已经离开车身（赛题：启动后不得触碰作品）；上电时按着或按键卡死都不会误启动。safety 任务 1 kHz 轮询。
 - 比赛模式只能由复位退出。进入时：两路电机滑行并从此拒绝 `motor`（驱动层 `motor_lock_manual`）、重新打开 MaixCAM2 链路；HEARTBEAT 的 mode 字段变为 1。
 - 命令行把关是「先查、后执行」，刚好在两者之间切换模式时，执行点自己兜底：电机驱动拒绝人工指令、`vision_link_enable(false)` 被忽略、心跳任务在比赛模式下不理会 `led` 的手动状态、`uart loop` 每包检查并中止。
-- 命令行白名单（其余一律回复 `denied: …`）：`help` `ver` `uptime` `bat` 以及不带参数的 `mode` `vlink`。`enc` 也被拒绝：它会取走编码器增量，比赛中归控制任务。
+- 命令行白名单（其余一律回复 `denied: …`）：`help` `ver` `uptime` `bat` 以及不带参数的 `mode` `vlink` `nrf`。
+- nRF 上行消息只处理 `PING`，其余丢弃（[`nrf-link.md`](../../Docs/protocols/nrf-link.md) §5）；链路不能被关闭，进入比赛模式时会被重新打开。`enc` 也被拒绝：它会取走编码器增量，比赛中归控制任务。
 - 比赛模式下 `reboot boot` 被拒绝，`flash.py` 会自动改走 DTR/RTS 备用路线（§7.1）；也可以按复位键回到调试模式再烧。
 
 **自检项与判定标准**：
@@ -280,4 +282,5 @@ python Code/Tools/flash.py --port COM3 --no-build
 | nRF24 STATUS | 读寄存器 0x07 | 0x0E | Table 28 |
 | nRF24 TX_ADDR | 写入 A5 5A C3 3C 96 再读回；然后写回默认值再读回 | 读回一致；恢复后为 E7 E7 E7 E7 E7 | Table 20、Table 28 |
 
-全程 CE 保持低电平，GT-24 不会发射（手册 Table 15）。
+全程 CE 保持低电平，GT-24 不会发射（手册 Table 15）。主控软件复位（`reboot`、烧录后 Go）时 GT-24 不掉电、还保留着链路配置，所以自检先把 CONFIG、中断标志、FIFO 恢复成复位状态再比对。
+telemetry 任务配置射频之后再执行 `selftest`，nRF 一项改为只读检查（CONFIG 的 PWR_UP 为 1、STATUS 保留位为 0、TX_ADDR 等于链路地址），不打断链路。

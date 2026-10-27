@@ -6,6 +6,8 @@
 
 #include "adc.h"
 #include "battery_calc.h"
+#include "cmsis_os.h"
+#include "main.h"
 
 /** 每次测量平均几次转换：取 8 次（2 的幂）抑制电机 PWM 带来的随机噪声，耗时仍只有约 0.2 ms */
 #define BATTERY_AVG_SAMPLES 8u
@@ -14,7 +16,29 @@
  *  HAL_ADC_PollForConversion 用 HAL_GetTick 计时，1 ms 分辨率，所以至少取 2 */
 #define BATTERY_CONV_TIMEOUT_MS 2u
 
-bool battery_read(battery_reading_t *out)
+/** ADC1 的互斥锁：命令行和 telemetry 任务都会测电池电压，HAL 的 ADC 句柄不能被两个任务同时用 */
+static osMutexId_t adc_mutex;
+static const osMutexAttr_t adc_mutex_attr = {
+    .name = "adc1",
+    .attr_bits = osMutexPrioInherit, // 优先级继承，避免低优先级任务持锁时挡住高优先级任务
+};
+
+void battery_init(void)
+{
+    adc_mutex = osMutexNew(&adc_mutex_attr);
+    // 锁建不出来只可能是堆不够，属于配置错误：停机，不让两个任务无锁共用 ADC
+    if (adc_mutex == NULL)
+    {
+        Error_Handler();
+    }
+}
+
+/**
+ * @brief 实际测量（调用方已持锁）。
+ * @param out 结果
+ * @return 成功返回 true
+ */
+static bool read_locked(battery_reading_t *out)
 {
     uint32_t sum = 0u;
 
@@ -38,4 +62,13 @@ bool battery_read(battery_reading_t *out)
     out->adc_raw = (sum + BATTERY_AVG_SAMPLES / 2u) / BATTERY_AVG_SAMPLES;
     out->mv = battery_calc_mv(out->adc_raw);
     return true;
+}
+
+bool battery_read(battery_reading_t *out)
+{
+    // 整个 8 次转换都在锁内，两次测量不会交错
+    osMutexAcquire(adc_mutex, osWaitForever);
+    bool ok = read_locked(out);
+    osMutexRelease(adc_mutex);
+    return ok;
 }

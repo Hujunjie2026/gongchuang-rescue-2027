@@ -273,6 +273,48 @@ static void test_null_gate_behaves_like_dispatch(void)
 }
 
 /*
+ * cli_parse_hex()：nrf 台架命令的地址和负载输入。
+ */
+
+/** @brief 偶数个十六进制数字，大小写都行，按书写顺序成为字节。 */
+static void test_parse_hex_accepts_even_digits_any_case(void)
+{
+    uint8_t out[8] = {0};
+    size_t n = 0;
+    TEST_ASSERT_TRUE(cli_parse_hex("11aB05", out, sizeof out, &n));
+    TEST_ASSERT_EQUAL_size_t(3, n);
+    TEST_ASSERT_EQUAL_HEX8(0x11, out[0]);
+    TEST_ASSERT_EQUAL_HEX8(0xAB, out[1]);
+    TEST_ASSERT_EQUAL_HEX8(0x05, out[2]);
+    TEST_ASSERT_TRUE(cli_parse_hex("ff", out, sizeof out, &n));
+    TEST_ASSERT_EQUAL_size_t(1, n);
+    TEST_ASSERT_EQUAL_HEX8(0xFF, out[0]);
+}
+
+/** @brief 奇数位、非十六进制字符、0x 前缀、空串都拒绝，且不改 n。 */
+static void test_parse_hex_rejects_malformed(void)
+{
+    uint8_t out[8];
+    size_t n = 99;
+    TEST_ASSERT_FALSE(cli_parse_hex("", out, sizeof out, &n));
+    TEST_ASSERT_FALSE(cli_parse_hex("123", out, sizeof out, &n));
+    TEST_ASSERT_FALSE(cli_parse_hex("0x12", out, sizeof out, &n));
+    TEST_ASSERT_FALSE(cli_parse_hex("1g", out, sizeof out, &n));
+    TEST_ASSERT_FALSE(cli_parse_hex("12 34", out, sizeof out, &n));
+    TEST_ASSERT_EQUAL_size_t(99, n);
+}
+
+/** @brief 超过容量拒绝，恰好等于容量接受。 */
+static void test_parse_hex_respects_capacity(void)
+{
+    uint8_t out[2];
+    size_t n = 0;
+    TEST_ASSERT_TRUE(cli_parse_hex("abcd", out, sizeof out, &n));
+    TEST_ASSERT_EQUAL_size_t(2, n);
+    TEST_ASSERT_FALSE(cli_parse_hex("abcdef", out, sizeof out, &n));
+}
+
+/*
  * cli_parse_i32()（seam E，2026-10-25 与用户确认）：数值参数解析。
  * 例子取台架命令 motor <a|b> <duty> <ms> 的范围：duty −300..300、ms 1..3000。
  */
@@ -355,6 +397,9 @@ int main(void)
     RUN_TEST(test_gate_allows_and_handler_runs);
     RUN_TEST(test_gate_not_consulted_for_parse_errors);
     RUN_TEST(test_null_gate_behaves_like_dispatch);
+    RUN_TEST(test_parse_hex_accepts_even_digits_any_case);
+    RUN_TEST(test_parse_hex_rejects_malformed);
+    RUN_TEST(test_parse_hex_respects_capacity);
     RUN_TEST(test_parse_i32_accepts_in_range_numbers);
     RUN_TEST(test_parse_i32_checks_range_inclusive);
     RUN_TEST(test_parse_i32_rejects_malformed);

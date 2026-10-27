@@ -41,3 +41,4 @@ fw_add_test(test_maix_link test_maix_link.c vec_util.c ${FW_DIR}/protocol/maix_l
 fw_add_test(test_maix_msg test_maix_msg.c vec_util.c ${FW_DIR}/protocol/maix_msg.c)
 fw_add_test(test_time_sync test_time_sync.c ${FW_DIR}/protocol/time_sync.c)
 fw_add_test(test_match_lock test_match_lock.c ${FW_DIR}/safety/match_lock.c)
+fw_add_test(test_nrf_msg test_nrf_msg.c vec_util.c ${FW_DIR}/protocol/nrf_msg.c ${FW_DIR}/safety/match_lock.c)

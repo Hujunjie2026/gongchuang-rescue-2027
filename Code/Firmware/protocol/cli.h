@@ -104,4 +104,19 @@ cli_result_t cli_dispatch_gated(const cli_cmd_t *table, size_t n, char *line, cl
  */
 bool cli_parse_i32(const char *s, int32_t min, int32_t max, int32_t *out);
 
+/**
+ * @brief 把一串十六进制数字解析成字节（例如 "11aB05" → 11 AB 05），台架命令输入地址和负载用。
+ *
+ * 必须是偶数个 0-9/a-f/A-F 字符，不允许 "0x" 前缀、空白和分隔符；空串不合法。
+ *
+ * @param s   以 '\0' 结尾的参数字符串，不能为 NULL
+ * @param out 输出缓冲区
+ * @param cap 输出容量（字节）
+ * @param n   成功时写入字节数；失败时不修改
+ * @return 格式合法且字节数 1..cap 返回 true（失败时 out 可能已被部分写入）
+ *
+ * 可重入，可在任意任务里调用。
+ */
+bool cli_parse_hex(const char *s, uint8_t *out, size_t cap, size_t *n);
+
 #endif /* CLI_H */

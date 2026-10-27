@@ -1,0 +1,87 @@
+"""nRF 链路（PC ⇄ 车）的消息层：各消息 payload 的打包与解包（与固件 Code/Firmware/protocol/nrf_msg.c 同一规格）。
+
+依据：Docs/protocols/nrf-link.md §3（编号与字段表，小端）。两端共用金标准向量
+Code/Firmware/protocol/vectors/nrf_msgs.txt（gen_nrf_vectors.py 按字段表独立生成）。
+帧层与 MaixCAM2 链路相同，用 Code/Vision/link/maix_link.py（AA 55 ver id seq len crc16）。
+"""
+
+from __future__ import annotations
+
+import struct
+
+# 消息编号（nrf-link.md §3）
+TLM_STATE = 0x10
+TLM_POWER = 0x12
+PARAM_VALUE = 0x14
+PARAM_GET = 0x20
+CMD_DRIVE = 0x21
+CMD_SERVO = 0x22
+CMD_MODE = 0x23
+PARAM_SET = 0x24
+PING = 0x30
+PONG = 0x31
+TEST_BURST = 0x32
+
+# 每个编号的 (名字, struct 格式, 结尾补零字节数)；字段顺序同 nrf-link.md §3
+FORMATS: dict[int, tuple[str, str, int]] = {
+    TLM_STATE: ("TLM_STATE", "<IBIBHHH", 0),   # t_ms mode match_ms flags rx_frames rx_denied tx_fail
+    TLM_POWER: ("TLM_POWER", "<HH", 0),        # vbat_mv v5_mv
+    PARAM_VALUE: ("PARAM_VALUE", "<HBi", 0),   # id status value
+    PARAM_GET: ("PARAM_GET", "<H", 0),         # id
+    CMD_DRIVE: ("CMD_DRIVE", "<hh", 0),        # left_mm_s right_mm_s
+    CMD_SERVO: ("CMD_SERVO", "<h", 0),         # angle_cdeg
+    CMD_MODE: ("CMD_MODE", "<B", 0),           # test_mode
+    PARAM_SET: ("PARAM_SET", "<Hi", 0),        # id value
+    PING: ("PING", "<HI", 0),                  # seq pc_us
+    PONG: ("PONG", "<HII", 0),                 # seq pc_us mcu_us
+    TEST_BURST: ("TEST_BURST", "<II", 14),     # idx mcu_us，再补 14 个 0 凑满 22 字节
+}
+# 名字 → 编号
+IDS: dict[str, int] = {name: mid for mid, (name, _, _) in FORMATS.items()}
+
+# PARAM_VALUE.status（nrf-link.md §4）
+PARAM_STATUS = {0: "ok", 1: "unknown", 2: "read-only", 3: "not-implemented"}
+# TLM_STATE.flags 各位
+FLAG_SELFTEST_FAIL = 0x01
+FLAG_VISION_ONLINE = 0x02
+# 无线包有效数据上限（第 0 字节是长度），以及帧层开销 9 字节 → 车发出的 payload 最多 22 字节
+PKT_DATA_MAX = 31
+
+
+def pack(msg_id: int, *fields: int) -> bytes:
+    """按字段表打包一条消息的 payload。
+
+    Args:
+        msg_id: 消息编号。
+        *fields: 字段值，顺序同 nrf-link.md §3。
+
+    Returns:
+        payload 字节。
+
+    Raises:
+        KeyError: 编号未定义。
+        struct.error: 字段个数或取值范围不对。
+    """
+    _, fmt, pad = FORMATS[msg_id]
+    return struct.pack(fmt, *fields) + bytes(pad)
+
+
+def unpack(msg_id: int, payload: bytes) -> tuple[int, ...]:
+    """按字段表解包 payload；长度必须正好符合定义（与固件 nrf_msg_unpack 一致）。
+
+    Args:
+        msg_id: 消息编号。
+        payload: 内容。
+
+    Returns:
+        字段值元组（TEST_BURST 不含补零部分）。
+
+    Raises:
+        KeyError: 编号未定义。
+        ValueError: 长度不符。
+    """
+    _, fmt, pad = FORMATS[msg_id]
+    n = struct.calcsize(fmt)
+    if len(payload) != n + pad:
+        raise ValueError(f"msg 0x{msg_id:02X}: payload {len(payload)} bytes, expected {n + pad}")
+    return struct.unpack(fmt, payload[:n])

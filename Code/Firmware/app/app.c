@@ -7,6 +7,7 @@
  *   | 任务        | 优先级     | 栈   | 作用                                    |
  *   | safety      | High       | 2 KB | 1 kHz 轮询 KEY0 一键启动、比赛模式锁（safety_task.h） |
  *   | vision_link | Normal     | 2 KB | MaixCAM2 链路收发、时间同步（vision_link.h） |
+ *   | telemetry   | BelowNormal| 2 KB | nRF 遥测 20 Hz、PING/PARAM 应答、比赛模式把关（telemetry.h） |
  *   | heartbeat   | Low1       | 1 KB | LED0 1 Hz 闪烁、LED1 自检状态、临时喂狗   |
  *   | cli         | Low        | 4 KB | 启动信息、自检、命令行                    |
  * cli 在表中为「最低」；heartbeat 只比它高一级：每次只运行几 µs，
@@ -14,6 +15,7 @@
  */
 #include "app.h"
 
+#include "battery.h"
 #include "cli_task.h"
 #include "cmsis_os.h"
 #include "encoder.h"
@@ -21,7 +23,9 @@
 #include "log.h"
 #include "main.h"
 #include "motor.h"
+#include "nrf24.h"
 #include "safety_task.h"
+#include "telemetry.h"
 #include "spi1.h"
 #include "uart_tx.h"
 #include "vision_link.h"
@@ -49,11 +53,13 @@ void app_start(void)
     // 先建共享资源的锁，再建会用到它们的任务
     log_init();
     spi1_init();
+    nrf24_create_lock();
     uart_tx_init();
 
     // 底盘外设：电机 PWM 启动后两路都是滑行（上电默认停止），编码器开始计数；自检不驱动电机
     motor_init();
     encoder_init();
+    battery_init();
 
     // 任务创建失败只可能是堆不够，属于配置错误，直接停机
     if (osThreadNew(heartbeat_task, NULL, &heartbeat_attr) == NULL ||
@@ -61,7 +67,8 @@ void app_start(void)
     {
         Error_Handler();
     }
-    // 比赛模式锁（一键启动）和 MaixCAM2 链路任务（内部创建，失败同样停机）
+    // 比赛模式锁（一键启动）、MaixCAM2 链路、nRF 遥测任务（内部创建，失败同样停机）
     safety_start();
     vision_link_start();
+    telemetry_start();
 }

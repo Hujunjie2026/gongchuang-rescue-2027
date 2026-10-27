@@ -47,10 +47,13 @@ set(FW_USER_SOURCES
     app/app.c
     app/cli_task.c
     app/heartbeat.c
+    app/nrf_cmd.c
     app/safety_task.c
     app/selftest.c
+    app/telemetry.c
     app/uart_loop.c
     app/vision_link.c
+    bsp/exti_cb.c
     bsp/log.c
     bsp/spi1.c
     bsp/sysboot.c
@@ -73,6 +76,7 @@ set(FW_USER_SOURCES
     protocol/loop_pkt.c
     protocol/maix_link.c
     protocol/maix_msg.c
+    protocol/nrf_msg.c
     protocol/time_sync.c
     safety/match_lock.c
 )

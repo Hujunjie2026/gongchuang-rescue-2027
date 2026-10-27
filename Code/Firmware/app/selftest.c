@@ -117,6 +117,16 @@ static bool check_nrf24(void)
     {
         return print_spi_error("nRF24 registers");
     }
+    // 链路在用（telemetry 已配置射频）：只读检查，不打断链路（devices/nrf24.h nrf24_selftest）
+    if (r.in_use)
+    {
+        log_printf("  %-22s 0x%02X (expect PWR_UP set)  %s\r\n", "nRF24 CONFIG (in use)", r.config,
+                   pass_str(r.config_ok));
+        log_printf("  %-22s 0x%02X (expect bit7 = 0)  %s\r\n", "nRF24 STATUS (in use)", r.status,
+                   pass_str(r.status_ok));
+        print_addr("nRF24 TX_ADDR = link", r.tx_addr_readback, r.tx_addr_ok);
+        return ok;
+    }
     log_printf("  %-22s 0x%02X (expect 0x%02X)  %s\r\n", "nRF24 CONFIG", r.config,
                NRF24_CONFIG_RESET, pass_str(r.config_ok));
     log_printf("  %-22s 0x%02X (expect 0x%02X)  %s\r\n", "nRF24 STATUS", r.status,

@@ -10,6 +10,7 @@
 #include "log.h"
 #include "main.h"
 #include "motor.h"
+#include "telemetry.h"
 #include "time_us.h"
 #include "vision_link.h"
 
@@ -52,8 +53,9 @@ static void on_enter_match(bool by_key)
 
     // 人工指令不能延续到比赛中：停掉调试时下发的 motor 定时运行，并让驱动层从此拒绝人工指令
     motor_lock_manual();
-    // 台架上可能关过 MaixCAM2 链路，比赛必须打开
+    // 台架上可能关过 MaixCAM2 链路和 nRF 链路，比赛必须打开（遥测是比赛中唯一允许的输出）
     vision_link_enable(true);
+    (void)telemetry_enable(true);
 
     log_printf("[safety] MATCH mode (%s); manual commands are now rejected until reset\r\n",
                by_key ? "KEY0" : "cli 'mode match'");

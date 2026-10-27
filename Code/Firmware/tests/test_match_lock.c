@@ -213,6 +213,7 @@ void test_cli_match_allows_read_only_queries(void)
     TEST_ASSERT_TRUE(gate(MODE_MATCH, "bat", NULL, NULL));
     TEST_ASSERT_TRUE(gate(MODE_MATCH, "mode", NULL, NULL));
     TEST_ASSERT_TRUE(gate(MODE_MATCH, "vlink", NULL, NULL));
+    TEST_ASSERT_TRUE(gate(MODE_MATCH, "nrf", NULL, NULL));
 }
 
 /** @brief 比赛模式拒绝控制类、改状态、会抢数据的命令。 */
@@ -235,6 +236,8 @@ void test_cli_match_denies_query_commands_with_arguments(void)
     TEST_ASSERT_FALSE(gate(MODE_MATCH, "vlink", "off", NULL));
     TEST_ASSERT_FALSE(gate(MODE_MATCH, "vlink", "reset", NULL));
     TEST_ASSERT_FALSE(gate(MODE_MATCH, "mode", "match", NULL));
+    TEST_ASSERT_FALSE(gate(MODE_MATCH, "nrf", "scan", NULL));
+    TEST_ASSERT_FALSE(gate(MODE_MATCH, "nrf", "off", NULL));
     TEST_ASSERT_FALSE(gate(MODE_MATCH, "help", "x", NULL));
 }
 

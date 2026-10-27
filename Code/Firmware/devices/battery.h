@@ -19,12 +19,20 @@ typedef struct
 } battery_reading_t;
 
 /**
+ * @brief 创建 ADC1 的互斥锁。
+ *
+ * 在 osKernelInitialize() 之后、第一次 battery_read() 之前调用一次（app_start() 里）。不能在中断里调用。
+ * 创建失败（堆不够）进入 Error_Handler()。
+ */
+void battery_init(void);
+
+/**
  * @brief 测一次电池电压：连续转换 8 次取平均，再换算成 mV。
  * @param out 结果；失败时内容无意义
  * @return 成功返回 true；ADC 启动失败或转换超时（每次 2 ms）返回 false
  *
  * 阻塞约 0.2 ms（8 × 23.4 µs）。只能在任务里调用，不能在中断里调用；
- * 不可重入：ADC1 没有加锁，同一时刻只允许一个任务调用（目前只有命令行 bat 命令）。
+ * ADC1 有互斥锁，多个任务可以同时调用（命令行 bat 命令、telemetry 任务）。
  */
 bool battery_read(battery_reading_t *out);
 

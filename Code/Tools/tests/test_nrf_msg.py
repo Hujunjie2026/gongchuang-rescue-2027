@@ -1,0 +1,75 @@
+"""nrf_msg.py 的测试：与固件共用金标准向量 Code/Firmware/protocol/vectors/nrf_msgs.txt。
+
+向量由 gen_nrf_vectors.py 按 nrf-link.md 字段表独立生成，不依赖 nrf_msg.py；
+另外用 Code/Vision/link/maix_link.py 的帧编码 + nrf_msg.pack 重建向量里的 32 字节无线包。
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(TOOLS.parent / "Vision" / "link"))
+
+import nrf_msg as nm  # noqa: E402
+from maix_link import encode_frame  # noqa: E402
+
+VECTORS = TOOLS.parent / "Firmware" / "protocol" / "vectors" / "nrf_msgs.txt"
+
+
+def load() -> list[tuple[str, list[int], bytes]]:
+    """读出向量文件的数据行。
+
+    Returns:
+        (名字, 字段值, 最后一列字节) 的列表。
+    """
+    out = []
+    for line in VECTORS.read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        words = line.split()
+        out.append((words[0], [int(w) for w in words[1:-1]], bytes.fromhex(words[-1])))
+    return out
+
+
+@pytest.mark.parametrize("name,fields,payload", [v for v in load() if v[0] != "RADIO_PKT"])
+def test_pack_and_unpack_match_vector(name: str, fields: list[int], payload: bytes) -> None:
+    """打包结果逐字节等于向量；解包取回同样的字段值。"""
+    mid = nm.IDS[name]
+    assert nm.pack(mid, *fields) == payload
+    assert list(nm.unpack(mid, payload)) == fields
+
+
+def test_vector_count() -> None:
+    """向量文件里 13 条消息 + 1 条无线包，防止文件被截断后测试悄悄变少。"""
+    v = load()
+    assert len(v) == 14
+    assert v[-1][0] == "RADIO_PKT"
+
+
+def test_radio_packet_rebuilt_from_frame_layer() -> None:
+    """TLM_POWER 经帧层编码后装进 32 字节包（第 0 字节 = 帧长，补 0），与向量一致。"""
+    name, (mid, seq, vbat, v5), pkt = load()[-1]
+    frame = encode_frame(mid, seq, nm.pack(nm.TLM_POWER, vbat, v5))
+    built = bytes([len(frame)]) + frame
+    built += bytes(32 - len(built))
+    assert built == pkt
+
+
+def test_unpack_rejects_wrong_length() -> None:
+    """长度多一个、少一个都拒绝（与固件一致）。"""
+    with pytest.raises(ValueError):
+        nm.unpack(nm.PING, bytes(5))
+    with pytest.raises(ValueError):
+        nm.unpack(nm.PING, bytes(7))
+
+
+def test_every_car_message_fits_one_packet() -> None:
+    """车发出的每种消息加上 9 字节帧开销都不超过 31 字节（一帧一包，丢一包只丢一帧）。"""
+    for mid in (nm.TLM_STATE, nm.TLM_POWER, nm.PARAM_VALUE, nm.PONG, nm.TEST_BURST):
+        _, fmt, pad = nm.FORMATS[mid]
+        assert len(nm.pack(mid, *([0] * len(fmt[1:])))) + 9 <= nm.PKT_DATA_MAX

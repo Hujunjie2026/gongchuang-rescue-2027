@@ -10,10 +10,11 @@
  *   1. 记下启动时刻（比赛计时起点）；
  *   2. 两路电机滑行，并让电机驱动从此拒绝人工指令（motor_lock_manual）：调试模式下还在执行的
  *      motor 命令不能延续到比赛中；
- *   3. 把调试中可能被关掉的 MaixCAM2 链路重新打开（vlink off 只用于台架）。
+ *   3. 把调试中可能被关掉的 MaixCAM2 链路和 nRF 链路重新打开（vlink off、nrf off 只用于台架）。
  *
  * 命令行把关（safety_cli_gate）是「先查模式、再执行」，查完到执行之间可能恰好切换到比赛模式。
- * 所以凡是会改变车辆行为的执行点自己再查一次：电机（motor_lock_manual）、关链路（vision_link_enable）、
+ * 所以凡是会改变车辆行为的执行点自己再查一次：电机（motor_lock_manual）、关链路（vision_link_enable、
+ * telemetry_enable）、
  * LED 手动控制（心跳任务在比赛模式下忽略手动状态）、uart loop（每包检查，比赛模式立即停止）。
  *
  * TODO(胡珺杰): 健壮性一项（看门狗改由本任务按各任务报到情况喂狗、运动状态判定、安全反射）在这里继续扩展。

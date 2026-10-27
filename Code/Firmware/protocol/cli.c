@@ -123,3 +123,50 @@ bool cli_parse_i32(const char *s, int32_t min, int32_t max, int32_t *out)
     *out = (int32_t)v;
     return true;
 }
+
+/**
+ * @brief 一个十六进制数字的值。
+ * @param c 字符
+ * @return 0..15；不是十六进制数字返回 −1
+ *
+ * 纯函数，可重入。
+ */
+static int hex_val(char c)
+{
+    if (c >= '0' && c <= '9')
+    {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f')
+    {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F')
+    {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+bool cli_parse_hex(const char *s, uint8_t *out, size_t cap, size_t *n)
+{
+    size_t len = strlen(s);
+    // 必须是非空、偶数位、且不超过容量（两个字符一个字节）
+    if (len == 0 || len % 2u != 0u || len / 2u > cap)
+    {
+        return false;
+    }
+    // 每两个字符拼成一个字节：高 4 位在前
+    for (size_t i = 0; i < len / 2u; i++)
+    {
+        int hi = hex_val(s[2u * i]);
+        int lo = hex_val(s[2u * i + 1u]);
+        if (hi < 0 || lo < 0)
+        {
+            return false;
+        }
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    *n = len / 2u;
+    return true;
+}
