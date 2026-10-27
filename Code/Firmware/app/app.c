@@ -6,6 +6,8 @@
  * 优先级按 Docs/plan/system-design.md §10 的任务表）：
  *   | 任务        | 优先级     | 栈   | 作用                                    |
  *   | safety      | High       | 2 KB | 1 kHz 轮询 KEY0 一键启动、比赛模式锁（safety_task.h） |
+ *   | imu         | AboveNormal| 2 KB | BMI323 100 Hz 轮询（sensors.h）           |
+ *   | tof         | AboveNormal| 2 KB | SEN0628 8×8 约 15 Hz 轮询（sensors.h）    |
  *   | vision_link | Normal     | 2 KB | MaixCAM2 链路收发、时间同步（vision_link.h） |
  *   | telemetry   | BelowNormal| 2 KB | nRF 遥测 20 Hz、PING/PARAM 应答、比赛模式把关（telemetry.h） |
  *   | heartbeat   | Low1       | 1 KB | LED0 1 Hz 闪烁、LED1 自检状态、临时喂狗   |
@@ -20,11 +22,13 @@
 #include "cmsis_os.h"
 #include "encoder.h"
 #include "heartbeat.h"
+#include "i2c_bus.h"
 #include "log.h"
 #include "main.h"
 #include "motor.h"
 #include "nrf24.h"
 #include "safety_task.h"
+#include "sensors.h"
 #include "telemetry.h"
 #include "spi1.h"
 #include "uart_tx.h"
@@ -53,6 +57,7 @@ void app_start(void)
     // 先建共享资源的锁，再建会用到它们的任务
     log_init();
     spi1_init();
+    i2c_bus_init();
     nrf24_create_lock();
     uart_tx_init();
 
@@ -67,8 +72,9 @@ void app_start(void)
     {
         Error_Handler();
     }
-    // 比赛模式锁（一键启动）、MaixCAM2 链路、nRF 遥测任务（内部创建，失败同样停机）
+    // 比赛模式锁（一键启动）、MaixCAM2 链路、nRF 遥测、I²C 传感器任务（内部创建，失败同样停机）
     safety_start();
     vision_link_start();
     telemetry_start();
+    sensors_start();
 }

@@ -47,13 +47,17 @@ set(FW_USER_SOURCES
     app/app.c
     app/cli_task.c
     app/heartbeat.c
+    app/i2c_cmd.c
     app/nrf_cmd.c
     app/safety_task.c
     app/selftest.c
+    app/sensor_cmd.c
+    app/sensors.c
     app/telemetry.c
     app/uart_loop.c
     app/vision_link.c
     bsp/exti_cb.c
+    bsp/i2c_bus.c
     bsp/log.c
     bsp/spi1.c
     bsp/sysboot.c
@@ -64,11 +68,15 @@ set(FW_USER_SOURCES
     bsp/uart_tx.c
     devices/battery.c
     devices/battery_calc.c
+    devices/bmi323.c
+    devices/bmi323_calc.c
     devices/encoder.c
     devices/encoder_calc.c
     devices/motor.c
     devices/motor_calc.c
     devices/nrf24.c
+    devices/sen0628.c
+    devices/sen0628_calc.c
     devices/w25q16.c
     protocol/cli.c
     protocol/crc16.c
@@ -78,6 +86,7 @@ set(FW_USER_SOURCES
     protocol/maix_msg.c
     protocol/nrf_msg.c
     protocol/time_sync.c
+    estimation/run_stats.c
     safety/match_lock.c
 )
 
@@ -98,6 +107,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     devices
     protocol
     safety
+    estimation
 )
 
 # Add project symbols (macros)

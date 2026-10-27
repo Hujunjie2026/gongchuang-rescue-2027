@@ -58,8 +58,8 @@
 | 器件 | 关键参数 | 来源 / 本地资料 |
 |---|---|---|
 | **DTS6012M**（待采购） | 0.2–20 m；精度 ±3 cm（0.2–6 m）；视场角 1.3°；默认 100 fps，可调 50/100/250；905 nm Class 1；UART 和 I²C；**仅限 3.3 V 供电**，典型电流 100 mA；6pin 0.8 mm 刺破式端子；1.35 g | 商品参数图；协议参考社区驱动库 [acornelissen/DTS6012M_UART](https://github.com/acornelissen/DTS6012M_UART)（默认 921600，帧头 0xA5，23 字节一帧，主动推送；有设置 I²C 地址的指令），**以官方手册为准** |
-| **SEN0628**（VL53L7CX + RP2040） | 8×8 测点；20–3500 mm；15–60 Hz；视场角 60°×60°（对角 90°）；精度 ±11 mm（≤200 mm）、±5%（>200 mm）；3.3–5 V，<80 mA；I²C 地址 0x30–0x33（驱动库默认 0x33）；UART 固定 115200；两种接口都是命令/应答式包协议（帧头 0x55） | [DFRobot wiki](https://wiki.dfrobot.com/sen0628/)、[DFRobot_MatrixLidar](https://github.com/DFRobot/DFRobot_MatrixLidar)；本地 `元器件资料/VL53L7CX点阵激光传感器/` |
-| **BMI323 Gravity**（SEN0692） | 3.3–5 V，3.1 mA；用硬件开关切换 I²C 或 UART，切换后需重启生效；UART 为 Modbus RTU（默认 9600）；I²C 默认 0x4A，可选 0x4B–0x4D；板上有一颗 MCU 中转，传感器原生 ODR 最高 6400 Hz；有 INT 引脚 | [DFRobot wiki](https://wiki.dfrobot.com/sen0692/)、[DFRobot_Multi_DOF_IMU](https://github.com/DFRobot/DFRobot_Multi_DOF_IMU) |
+| **SEN0628**（VL53L7CX + RP2040） | 8×8 测点；20–3500 mm；15–60 Hz；视场角 60°×60°（对角 90°）；精度 ±11 mm（≤200 mm）、±5%（>200 mm）；3.3–5 V，<80 mA；I²C 地址 0x30–0x33（驱动库默认 0x33）；UART 固定 115200；两种接口都是命令/应答式包协议（帧头 0x55）；状态字节 0xFF = 未就绪要轮询，ALLData 为 N×N 个 uint16 小端（mm），设模式后库等 5 s（库 commit 058db6ca，驱动 `devices/sen0628_calc.h`） | [DFRobot wiki](https://wiki.dfrobot.com/sen0628/)、[DFRobot_MatrixLidar](https://github.com/DFRobot/DFRobot_MatrixLidar)；本地 `元器件资料/VL53L7CX点阵激光传感器/` |
+| **BMI323 Gravity**（SEN0692） | 3.3–5 V，3.1 mA；用硬件开关切换 I²C 或 UART，切换后需重启生效；UART 为 Modbus RTU（默认 9600）；I²C 默认 0x4A，可选 0x4B–0x4D；板上有一颗 MCU 中转，传感器原生 ODR 最高 6400 Hz；有 INT 引脚。**I²C 寄存器是 DFRobot 自定义表**（地址 16 位小端，VID 0x3343、PID 6、ACC_X 0x0010 起 6 个 int16）；实测写地址后要等 ≥ 1 ms 才读到新数据（T13）；实测 FW 0x1000 | [DFRobot wiki](https://wiki.dfrobot.com/sen0692/)、[DFRobot_Multi_DOF_IMU](https://github.com/DFRobot/DFRobot_Multi_DOF_IMU) |
 | **HWT101** | 3.3–5 V（不得超过 5 V），<25 mA；UART 2400–921600；输出 0.1–500 Hz；静态 0.05°、动态 0.1°；也支持 I²C | 产品页；本地 `元器件资料/HWT101Z轴传感器/`（**目前是空的，请补充官方资料**） |
 | ~~VL53L1X（AD19-08J）~~ 已弃用 | 全视场 27°，ROI 最小 15°；I²C 上拉到 VIN；长距模式在强环境光下只能测 73 cm | 本地 `元器件资料/VL53L1X激光传感器/` |
 

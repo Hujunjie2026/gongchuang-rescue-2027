@@ -256,6 +256,9 @@ python Code/Tools/flash.py --port COM3 --no-build
 | `vlink [on\|off\|reset]` | MaixCAM2 链路（vision_link 任务，USART2）的统计：帧、丢帧、各消息计数、往返延迟、时钟偏移；`off` 把 USART2 让给 `uart loop 2`（T12-B） |
 | `reboot [boot]` | 软件复位；带 `boot` 时进入系统 Bootloader（`flash.py` 用，见 §7.1） |
 | `nrf [on\|off\|reset\|burst\|cfg\|scan\|listen\|send\|reg ...]` | nRF 链路（telemetry 任务）统计；`on/off` 开关链路，`burst <ms>` 吞吐量测试；`cfg/scan/listen/send/reg` 是直接操作 GT-24 的实验命令，要先 `nrf off`。子命令说明见 [`app/nrf_cmd.h`](app/nrf_cmd.h)，链路见 [`nrf-link.md`](../../Docs/protocols/nrf-link.md)、实测 T7 |
+| `i2c [scan\|lines\|xfer ...]` | I²C1/I²C2 统计（成功、NACK、总线错误、超时、恢复次数、最近错误码、SCL/SDA 电平）；`scan <1\|2>` 扫地址；`lines <1\|2>` 接线诊断（逐根拉低看读回）；`xfer <1\|2> <addr> <hex\|-> <delay_ms> <rdlen>` 写→等→读。说明见 [`app/i2c_cmd.h`](app/i2c_cmd.h) |
+| `imu [noise <n>]` | BMI323（imu 任务）状态、统计、最新一帧（mg、mdps）；`noise <n>` 连续取 n 个样本打印每轴均值 / 标准差（T13） |
+| `tof [noise <n>]` | SEN0628（tof 任务）状态、统计、最新 8×8 帧（mm）；`noise <n>` 打印每个测点的标准差表和均值表（T13） |
 | `mode [match]` | 显示运行模式（比赛模式还显示一键启动以来的毫秒数）；`mode match` 不经 KEY0 进入比赛模式，**只用于台架测试比赛模式锁**，比赛时只用 KEY0 |
 
 **电机安全**（第二批起，详见 [`devices/motor.h`](devices/motor.h)）：
@@ -268,9 +271,11 @@ python Code/Tools/flash.py --port COM3 --no-build
 - 一键启动 = KEY0（PB9）：上电后先稳定松开 200 ms 才「上膛」，然后按下 ≥ 30 ms、**松开** ≥ 30 ms 时进入比赛模式。在松手时启动，启动那一刻手已经离开车身（赛题：启动后不得触碰作品）；上电时按着或按键卡死都不会误启动。safety 任务 1 kHz 轮询。
 - 比赛模式只能由复位退出。进入时：两路电机滑行并从此拒绝 `motor`（驱动层 `motor_lock_manual`）、重新打开 MaixCAM2 链路；HEARTBEAT 的 mode 字段变为 1。
 - 命令行把关是「先查、后执行」，刚好在两者之间切换模式时，执行点自己兜底：电机驱动拒绝人工指令、`vision_link_enable(false)` 被忽略、心跳任务在比赛模式下不理会 `led` 的手动状态、`uart loop` 每包检查并中止。
-- 命令行白名单（其余一律回复 `denied: …`）：`help` `ver` `uptime` `bat` 以及不带参数的 `mode` `vlink` `nrf`。
+- 命令行白名单（其余一律回复 `denied: …`）：`help` `ver` `uptime` `bat` 以及不带参数的 `mode` `vlink` `nrf` `i2c` `imu` `tof`。
 - nRF 上行消息只处理 `PING`，其余丢弃（[`nrf-link.md`](../../Docs/protocols/nrf-link.md) §5）；链路不能被关闭，进入比赛模式时会被重新打开。`enc` 也被拒绝：它会取走编码器增量，比赛中归控制任务。
 - 比赛模式下 `reboot boot` 被拒绝，`flash.py` 会自动改走 DTR/RTS 备用路线（§7.1）；也可以按复位键回到调试模式再烧。
+
+**I²C 传感器**（`app/sensors.h`；实测 T13）：传感器由 GOD6 供电，先插 USB 再开 D157B 时比主控晚约 100 ms 上电。imu / tof 任务初始化失败不算故障，每 500 ms 重试，在线后连续 5 次读失败回到重试；状态变化时打印 `[imu] …` / `[tof] …` 一行。总线超时或总线错误时 `bsp/i2c_bus.c` 自动恢复总线（9 个 SCL 时钟 + STOP + 重新初始化）。
 
 **自检项与判定标准**：
 

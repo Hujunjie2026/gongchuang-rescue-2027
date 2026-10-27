@@ -20,8 +20,10 @@
 #include "line_asm.h"
 #include "log.h"
 #include "motor.h"
+#include "i2c_cmd.h"
 #include "nrf24.h"
 #include "nrf_cmd.h"
+#include "sensor_cmd.h"
 #include "safety_task.h"
 #include "selftest.h"
 #include "sysboot.h"
@@ -110,6 +112,10 @@ static const cli_cmd_t commands[] = {
     {"reboot", 0, 1, cmd_reboot, "reboot [boot]  software reset; 'boot' enters system bootloader"},
     {"nrf", 0, NRF_CMD_MAX_ARGS, nrf_cmd,
      "nrf [on|off|cfg|scan|listen|send|reg ...]  nRF link stats and bench tools (see README)"},
+    {"i2c", 0, I2C_CMD_MAX_ARGS, i2c_cmd,
+     "i2c [scan|lines <1|2> | xfer <1|2> <addr> <hex|-> <delay_ms> <rdlen>]  I2C stats and bench tools"},
+    {"imu", 0, SENSOR_CMD_MAX_ARGS, sensor_cmd_imu, "imu [noise <n>]  BMI323 status, latest sample, noise stats (T13)"},
+    {"tof", 0, SENSOR_CMD_MAX_ARGS, sensor_cmd_tof, "tof [noise <n>]  SEN0628 status, latest 8x8 frame, noise stats (T13)"},
     {"mode", 0, 1, cmd_mode, "mode [match]  show debug/match mode; 'match' = bench test of the lock (use KEY0 in a real match)"},
 };
 static const size_t command_count = sizeof commands / sizeof commands[0];
