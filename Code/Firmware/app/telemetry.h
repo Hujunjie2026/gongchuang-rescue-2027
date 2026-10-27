@@ -8,7 +8,8 @@
  * 消息编解码与把关的纯逻辑在 protocol/nrf_msg.h（电脑端有测试）；帧层复用 protocol/maix_link.h。
  *
  * 发送：TLM_STATE 20 Hz（v0.3 起电压并入 TLM_STATE，每 50 ms 一包）。TLM_POSE、TLM_SENSORS 等估计完成后再加。
- *       收到 PC 的消息后静默 TLM_QUIET_MS（不发遥测，只发应答），让 PC 的重发和后续命令不和遥测撞车（E 项）。
+ *       收到 PC 的带序号命令后静默 50 ms（不发遥测，只发应答），让 PC 的重发和后续命令不和遥测撞车（E 项）；
+ *       一包遥测最多顺延 200 ms，PC 连续发命令时遥测也不断。
  * 接收：PING → PONG（任何模式）；带序号的命令（调试模式）每个序号只执行一次并应答，重复的只重发上次的应答：
  *       PARAM_GET → PARAM_VALUE；PARAM_SET → PARAM_VALUE「未实现」（写 W25Q16 待做）；
  *       CMD_* → CMD_ACK「未实现」（只计数、不接执行器）；

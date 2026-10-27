@@ -68,7 +68,9 @@ bool params_load(void);
 bool params_save(void);
 
 /**
- * @brief 恢复全部默认值（只改内存，要永久生效再 params_save）。
+ * @brief 恢复全部默认值（只改内存，要永久生效再 params_save）；重发次数等立即生效的参数随之生效。
+ *
+ * 只能在任务里调用（拿锁）。
  */
 void params_reset_defaults(void);
 

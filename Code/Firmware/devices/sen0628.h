@@ -18,14 +18,6 @@
 #define SEN0628_MODE_SETTLE_MS 5000u
 
 /**
- * @brief 在线检测：发一次零字节写（只发地址，看有没有应答）。
- * @return true = 有应答
- *
- * 库 init() 用 beginTransmission/endTransmission 做同样的事。阻塞 < 1 ms，只能在任务里调用。
- */
-bool sen0628_present(void);
-
-/**
  * @brief 设置 8×8 测距模式并等应答（不包含之后的 SEN0628_MODE_SETTLE_MS 等待，由调用方安排）。
  * @return I2C_BUS_OK = 设备回「成功」；回「失败」或包错返回 I2C_BUS_ERR；超时 I2C_BUS_TIMEOUT
  *

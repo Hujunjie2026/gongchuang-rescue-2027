@@ -1,7 +1,7 @@
 # nRF 无线链路（v0.3）
 
 > 状态：**已实现并在桌面实测**（2026-10-27，[`../tests/measurement-guide.md`](../tests/measurement-guide.md) T7）。第 2 节的空中参数全部来自实物回读和实验，没有商家文档。场地对角 4 m 测试待做。
-> v0.3（2026-10-27，E 项）：PC→车命令带命令序号、车应答并去重（§5）；TLM_POWER 并入 TLM_STATE（发包次数减半）；车收到 PC 消息后静默 50 ms。本文档只有电控在用，不属于跨人接口。
+> v0.3（2026-10-27，E 项）：PC→车命令带命令序号、车应答并去重（§5）；TLM_POWER 并入 TLM_STATE（发包次数减半）；车收到 PC 命令后静默 50 ms。本文档只有电控在用，不属于跨人接口。
 > 实现：固件 `Code/Firmware/app/telemetry.c`（任务）、`protocol/nrf_msg.c`（消息与把关，电脑端测试 `test_nrf_msg`）、`devices/nrf24.c`（GT-24 驱动）；PC 端 `Code/Tools/nrf_term.py`、`nrf_msg.py`；实验脚本 `Code/Tools/nrf_probe.py`。
 
 ## 1. 链路
@@ -77,7 +77,7 @@ PC 上位机 ─USB 串口 115200─► USB_24RF（nRF24L01+ + RFX2401C，透传
 | 0x31 | 车→PC | `PONG` | 全部 | `u16 seq`、`u32 pc_us`（原样带回）、`u32 mcu_us`（10） |
 | 0x32 | 车→PC | `TEST_BURST` | 仅调试模式 | `u32 idx`、`u32 mcu_us`、14 个 0（22）；`nrf burst` 吞吐量测试用 |
 
-发送频率：`TLM_STATE` 20 Hz（每 50 ms 一包）。车收到 PC 的任何消息后 **50 ms 内不发遥测**（静默窗口，只发应答），遥测顺延、不补发。
+发送频率：`TLM_STATE` 20 Hz（每 50 ms 一包）。车收到 PC 的带序号命令后 **50 ms 内不发遥测**（静默窗口，只发应答；PING 不触发），遥测顺延、不补发；一包遥测最多顺延 200 ms，PC 连续发命令时遥测也不会断。
 
 ## 4. 参数表
 

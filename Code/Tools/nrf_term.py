@@ -90,7 +90,6 @@ class Link:
         self.latest: dict[int, tuple[int, ...]] = {}
         self.pongs: dict[int, int] = {}      # PING seq → RTT µs
         self.burst_idx: list[int] = []       # 收到的 TEST_BURST idx
-        self.replies: list[tuple[int, tuple[int, ...]]] = []
         self.acks: dict[int, tuple[int, tuple[int, ...]]] = {}  # 命令序号 → (应答编号, 字段)
         self.ack_event = threading.Event()   # 收到任何应答时置位，发送方据此提前醒来
         self.bad: int = 0                    # 解包失败（长度不符或编号未知）
@@ -133,7 +132,6 @@ class Link:
         elif msg_id == nm.TEST_BURST:
             self.burst_idx.append(fields[0])
         elif msg_id in (nm.PARAM_VALUE, nm.CMD_ACK):
-            self.replies.append((msg_id, fields))
             self.acks[fields[0]] = (msg_id, fields)
             self.ack_event.set()
 
@@ -159,6 +157,9 @@ class Link:
         """
         seq = self.cmd_seq
         self.cmd_seq = (self.cmd_seq + 1) % CMD_SEQ_MOD
+        # 一次只有一条命令在路上：之前命令迟到的应答已经没用了，清掉免得越积越多
+        with self.lock:
+            self.acks.clear()
         want = nm.REPLY_OF[msg_id]
         for attempt in range(1, MAX_RETX + 2):
             # 重发前随机退避：车可能正在发遥测，换个时刻再发

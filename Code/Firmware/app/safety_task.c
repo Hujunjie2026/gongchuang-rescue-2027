@@ -69,23 +69,25 @@ static void on_enter_match(bool by_key)
  * @brief 每 WDG_FEED_PERIOD_MS 检查一次：全部任务按时报到才喂独立看门狗；有任务卡死就停止喂狗。
  * @param now 当前节拍（ms）
  *
- * 停止喂狗后 IWDG 在 1.02–2.82 s 内复位芯片（Core/Src/iwdg.c）。卡死的任务编号先写进 .noinit，
- * 复位后启动信息里打印出来；日志只打一次（之后的 log_printf 可能来不及发完，不依赖它）。只在 safety 任务里调用。
+ * 停止喂狗后 IWDG 在 1.02–2.82 s 内复位芯片（Core/Src/iwdg.c）。一旦判定卡死就锁存、永不再喂：
+ * 超时本身就是故障，即使那个任务随后又报到也照样复位，这样 .noinit 里的记录和「一定会复位」保持一致。
+ * 卡死的任务编号先写进 .noinit，复位后启动信息里打印出来；日志只打一次（可能来不及发完，不依赖它；
+ * 这时 log_printf 若阻塞了本任务，反正也不再喂狗，复位照样发生）。只在 safety 任务里调用。
  */
 static void wdg_service(uint32_t now)
 {
-    static bool noted;
-    int stalled = wdg_first_stalled(&wdg, now);
-    // 全部按时：喂狗（重装计数器，RM0090 §19.3.2 写 KR = 0xAAAA）
-    if (stalled < 0)
+    static bool latched;
+    int stalled = latched ? -1 : wdg_first_stalled(&wdg, now);
+    // 没有锁存且全部按时：喂狗（重装计数器，RM0090 §19.3.2 写 KR = 0xAAAA）
+    if (!latched && stalled < 0)
     {
         HAL_IWDG_Refresh(&hiwdg);
         return;
     }
-    // 有任务卡死：只记录一次，然后不再喂狗，等 IWDG 复位
-    if (!noted)
+    // 第一次发现卡死：锁存、记录、打印一次，之后不再喂狗，等 IWDG 复位
+    if (!latched)
     {
-        noted = true;
+        latched = true;
         sysboot_wdg_note_set((uint32_t)stalled);
         log_printf("[safety] task '%s' stalled, watchdog feeding stopped (reset within 3 s)\r\n",
                    wdg_task_name(stalled));

@@ -15,11 +15,6 @@
 /** 单步 I²C 收发超时（ms）：32 字节约 0.8 ms，留足从机拉长时钟的余量 */
 #define SEN0628_XFER_TIMEOUT_MS 10u
 
-bool sen0628_present(void)
-{
-    return i2c_bus_probe(I2C_BUS_2, SEN0628_I2C_ADDR);
-}
-
 /**
  * @brief 发一条命令并等应答头。
  * @param pkt        命令包

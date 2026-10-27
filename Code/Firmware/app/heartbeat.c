@@ -5,7 +5,6 @@
 #include "heartbeat.h"
 
 #include "cmsis_os.h"
-#include "safety_task.h"
 #include "main.h"
 #include "safety_task.h"
 #include "selftest.h"

@@ -25,6 +25,8 @@
 /** 收到 PC 消息后暂停发遥测的时间（ms）：用户 E 项要求 50 ms。PC 等应答 30 ms、重发前再随机等 5–25 ms，
  *  静默窗口覆盖了大部分重发时刻，车不在这时占用信道（nrf-link.md §5） */
 #define TLM_QUIET_MS 50u
+/** 静默窗口最多让一包遥测顺延多久（ms）：命令超过 20 Hz 时静默窗口会一直被续上，加上限保证遥测不断 */
+#define TLM_QUIET_MAX_DEFER_MS 200u
 /** 车端自动重发次数上限（SETUP_RETR.ARC 4 位，nRF24L01+ 手册 Table 28） */
 #define TLM_RETRIES_MAX 15u
 /** 任务栈：只用到一个 256 字节的帧解析器（静态分配）和几个 32 字节缓冲，不打印日志；512 个字（2 KB） */
@@ -42,6 +44,11 @@
 #define TLM_OFF_WAIT_MS 500u
 /** 1 ms = 1000 µs */
 #define US_PER_MS 1000u
+
+// PARAM_VALUE.status 直接用 params_set 的结果：两边的数值必须一致（nrf-link.md §4）
+_Static_assert(PARAMS_OK == NRF_PARAM_OK && PARAMS_UNKNOWN == NRF_PARAM_UNKNOWN &&
+                   PARAMS_READ_ONLY == NRF_PARAM_READ_ONLY && PARAMS_OUT_OF_RANGE == NRF_PARAM_OUT_OF_RANGE,
+               "params_result_t must match NRF_PARAM_*");
 
 /** 链路射频配置（T7 实测，见文件头）；retries 可由 telemetry_set_retries 在运行时改（E 项实测） */
 static nrf24_cfg_t link_cfg = {
@@ -158,11 +165,14 @@ static void on_frame(uint8_t msg_id, uint8_t seq, const uint8_t *payload, size_t
             break;
     }
 
-    // PC 正在说话：静默一段时间，不发遥测（应答照发）
-    quiet_until = osKernelGetTickCount() + TLM_QUIET_MS;
+    // 带序号的命令：PC 正在等应答、可能重发，静默一段时间不发遥测（应答照发；PING 不触发，免得测往返时间时饿死遥测）
+    bool is_cmd = nrf_msg_cmd_seq(&in, &cmd_seq);
+    if (is_cmd)
+    {
+        quiet_until = osKernelGetTickCount() + TLM_QUIET_MS;
+    }
 
     // 带序号的命令：重复的只重发上次的应答
-    bool is_cmd = nrf_msg_cmd_seq(&in, &cmd_seq);
     if (is_cmd && !nrf_dedup_is_new(&dedup, cmd_seq))
     {
         st.rx_dup++;
@@ -414,10 +424,23 @@ static void telemetry_task(void *argument)
             retries_req = RETRIES_NO_REQ;
             link_cfg.retries = rr;
             st.radio_ok = nrf24_configure(&link_cfg) && nrf24_rx_start();
+            // 重配失败：交出射频、回到「未激活」，下一轮走正常的重新配置与重试流程
+            if (!st.radio_ok)
+            {
+                nrf24_release();
+                active = false;
+                continue;
+            }
         }
 
-        // 下一次发遥测的时刻：到点且不在静默窗口里（静默期间遥测顺延，不补发）
-        uint32_t due = ((int32_t)(quiet_until - next_tlm) > 0) ? quiet_until : next_tlm;
+        // 下一次发遥测的时刻：到点且不在静默窗口里（静默期间遥测顺延，不补发）；
+        // 顺延最多 TLM_QUIET_MAX_DEFER_MS，PC 连续发命令时遥测也不会断（每 50 + 200 ms 至少一包）
+        uint32_t quiet_end = quiet_until;
+        if ((int32_t)(quiet_end - (next_tlm + TLM_QUIET_MAX_DEFER_MS)) > 0)
+        {
+            quiet_end = next_tlm + TLM_QUIET_MAX_DEFER_MS;
+        }
+        uint32_t due = ((int32_t)(quiet_end - next_tlm) > 0) ? quiet_end : next_tlm;
 
         // 等 IRQ（收到包）或到发遥测的时刻；超时后也取一次 FIFO，IRQ 漏了也不会丢包
         int32_t wait = (int32_t)(due - osKernelGetTickCount());
@@ -441,7 +464,7 @@ static void telemetry_task(void *argument)
 
         // 到点且不在静默窗口里就发一包遥测；落后超过一个周期（静默顺延、吞吐量测试）就从现在重新排，不补发
         uint32_t now = osKernelGetTickCount();
-        if ((int32_t)(now - next_tlm) >= 0 && (int32_t)(now - quiet_until) >= 0)
+        if ((int32_t)(now - due) >= 0)
         {
             send_telemetry();
             next_tlm += TLM_PERIOD_MS;

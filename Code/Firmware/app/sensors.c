@@ -219,7 +219,8 @@ static void tof_task(void *argument)
         // 离线：在线检测 + 设模式；失败就过一会儿再试
         safety_wdg_checkin(WDG_TASK_TOF);
         count(&tof_st.init_tries);
-        i2c_bus_result_t r = sen0628_present() ? sen0628_set_8x8() : I2C_BUS_NACK;
+        // 直接发设模式命令：没应答返回 NACK；总线卡住时 i2c_bus 会做 9 时钟恢复（只探测地址的话不会恢复）
+        i2c_bus_result_t r = sen0628_set_8x8();
         if (r != I2C_BUS_OK)
         {
             if (!logged_offline)

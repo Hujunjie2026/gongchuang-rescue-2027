@@ -58,6 +58,31 @@ static int index_of(uint16_t id)
     return -1;
 }
 
+/**
+ * @brief 全部填默认值（不加锁，调用方负责互斥）。
+ */
+static void fill_defaults(void)
+{
+    for (uint32_t i = 0; i < PARAMS_N; i++)
+    {
+        values[i] = defs[i].def;
+    }
+}
+
+/**
+ * @brief 让「立即生效」的参数按当前值生效（load / defaults 整表改值之后调用）。
+ *
+ * 目前只有重发次数：交给 telemetry 任务重配射频（比赛模式下它会拒绝，比赛中本来也不改参数）。
+ */
+static void apply_live(void)
+{
+    int32_t v = 0;
+    if (params_get(PARAM_NRF_RETRIES, &v))
+    {
+        (void)telemetry_set_retries((uint8_t)v);
+    }
+}
+
 void params_init(void)
 {
     lock = osMutexNew(&lock_attr);
@@ -65,15 +90,16 @@ void params_init(void)
     {
         Error_Handler();
     }
-    params_reset_defaults();
+    // 调度器还没启动，不拿锁；射频也还没配置，不用 apply_live（telemetry 配置时直接读参数）
+    fill_defaults();
 }
 
 void params_reset_defaults(void)
 {
-    for (uint32_t i = 0; i < PARAMS_N; i++)
-    {
-        values[i] = defs[i].def;
-    }
+    osMutexAcquire(lock, osWaitForever);
+    fill_defaults();
+    osMutexRelease(lock);
+    apply_live();
 }
 
 /**
@@ -121,6 +147,7 @@ bool params_load(void)
         store_sector = pick;
     }
     osMutexRelease(lock);
+    apply_live();
     return pick >= 0;
 }
 
