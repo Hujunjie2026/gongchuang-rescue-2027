@@ -29,10 +29,11 @@ typedef struct
     loop_rx_stats_t rx;         /**< 接收解析统计：好包、CRC 错、按 seq 推算的丢包、丢弃字节 */
     uart_rx_stats_t uart_delta; /**< 测试期间串口驱动层统计的增量（DMA 收到的总字节、流缓冲区溢出、ORE/FE/NE） */
     uint32_t elapsed_ms;        /**< 从开始发送到接收空闲结束的时间（ms） */
+    bool aborted;               /**< 测试途中进入了比赛模式，已停止发送、不再读串口 */
 } uart_loop_report_t;
 
 /**
- * @brief 运行一次收发测试，阻塞到发送完成且接收空闲 1 s 为止。
+ * @brief 运行一次收发测试，阻塞到发送完成且接收空闲 1 s 为止；途中进入比赛模式则立即停止（rep->aborted）。
  * @param port        串口，UART_PORT_2 或 UART_PORT_3（其他口返回 false）
  * @param payload_len 每包负载字节数，1..LOOP_PKT_MAX_PAYLOAD
  * @param rounds      发送的包数，1..UART_LOOP_MAX_ROUNDS

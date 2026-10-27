@@ -198,6 +198,81 @@ static void test_handler_result_is_returned(void)
 }
 
 /*
+ * cli_dispatch_gated()（比赛模式把关用）：把关函数在命令名和参数个数都合法之后、处理函数之前被调用。
+ */
+
+/** 假把关函数的调用记录和预设结果 */
+static int gate_calls;
+static int gate_last_argc;
+static char gate_last_cmd[16];
+static bool gate_allow;
+
+/**
+ * @brief 假把关函数：记录收到的命令，返回预设结果。
+ * @param argc 参数个数
+ * @param argv 参数
+ * @param ctx  未用
+ * @return gate_allow
+ */
+static bool fake_gate(int argc, char *const argv[], void *ctx)
+{
+    (void)ctx;
+    gate_calls++;
+    gate_last_argc = argc;
+    strncpy(gate_last_cmd, argv[0], sizeof gate_last_cmd - 1);
+    return gate_allow;
+}
+
+/** @brief 把关拒绝：返回 CLI_ERR_DENIED，处理函数不被调用。 */
+static void test_gate_denies_without_calling_handler(void)
+{
+    char line[] = "led 1 on";
+    gate_calls = 0;
+    gate_allow = false;
+
+    TEST_ASSERT_EQUAL(CLI_ERR_DENIED, cli_dispatch_gated(table, table_n, line, fake_gate, NULL));
+    TEST_ASSERT_EQUAL_INT(1, gate_calls);
+    TEST_ASSERT_EQUAL_INT(3, gate_last_argc);
+    TEST_ASSERT_EQUAL_STRING("led", gate_last_cmd);
+    TEST_ASSERT_EQUAL_INT(0, spy_led.calls);
+}
+
+/** @brief 把关放行：照常调用处理函数并返回它的结果。 */
+static void test_gate_allows_and_handler_runs(void)
+{
+    char line[] = "led 1 on";
+    gate_calls = 0;
+    gate_allow = true;
+
+    TEST_ASSERT_EQUAL(CLI_OK, cli_dispatch_gated(table, table_n, line, fake_gate, NULL));
+    TEST_ASSERT_EQUAL_INT(1, gate_calls);
+    TEST_ASSERT_EQUAL_INT(1, spy_led.calls);
+}
+
+/** @brief 未知命令、参数个数错、空行：先按原规则报错，不问把关函数（错误提示保持准确）。 */
+static void test_gate_not_consulted_for_parse_errors(void)
+{
+    char unknown[] = "foo";
+    char argc_bad[] = "led 1";
+    char empty[] = "";
+    gate_calls = 0;
+    gate_allow = false;
+
+    TEST_ASSERT_EQUAL(CLI_ERR_UNKNOWN, cli_dispatch_gated(table, table_n, unknown, fake_gate, NULL));
+    TEST_ASSERT_EQUAL(CLI_ERR_ARGC, cli_dispatch_gated(table, table_n, argc_bad, fake_gate, NULL));
+    TEST_ASSERT_EQUAL(CLI_EMPTY, cli_dispatch_gated(table, table_n, empty, fake_gate, NULL));
+    TEST_ASSERT_EQUAL_INT(0, gate_calls);
+}
+
+/** @brief 把关函数为 NULL 时与 cli_dispatch 相同。 */
+static void test_null_gate_behaves_like_dispatch(void)
+{
+    char line[] = "led 1 on";
+    TEST_ASSERT_EQUAL(CLI_OK, cli_dispatch_gated(table, table_n, line, NULL, NULL));
+    TEST_ASSERT_EQUAL_INT(1, spy_led.calls);
+}
+
+/*
  * cli_parse_i32()（seam E，2026-10-25 与用户确认）：数值参数解析。
  * 例子取台架命令 motor <a|b> <duty> <ms> 的范围：duty −300..300、ms 1..3000。
  */
@@ -276,6 +351,10 @@ int main(void)
     RUN_TEST(test_wrong_arg_count_is_rejected);
     RUN_TEST(test_more_than_max_args_is_rejected);
     RUN_TEST(test_handler_result_is_returned);
+    RUN_TEST(test_gate_denies_without_calling_handler);
+    RUN_TEST(test_gate_allows_and_handler_runs);
+    RUN_TEST(test_gate_not_consulted_for_parse_errors);
+    RUN_TEST(test_null_gate_behaves_like_dispatch);
     RUN_TEST(test_parse_i32_accepts_in_range_numbers);
     RUN_TEST(test_parse_i32_checks_range_inclusive);
     RUN_TEST(test_parse_i32_rejects_malformed);

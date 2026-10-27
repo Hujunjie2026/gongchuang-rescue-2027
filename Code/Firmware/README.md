@@ -142,7 +142,7 @@ Code/Firmware/
   ctest --test-dir Code/Firmware/build/tests --output-on-failure
   ```
   构建目录放在 `Code/Firmware/build/` 下，已被 `.gitignore` 排除。
-- 目前已有的测试：`test_cli`（命令行参数拆分与命令匹配）、`test_line_asm`（串口字节流切行）、`test_motor_calc`（电机占空比 → TIM1 比较值）、`test_encoder_calc`（编码器 16 位回绕增量、计数 → rpm）、`test_battery_calc`（ADC → 电池电压）、`test_crc16`（CRC-16/CCITT-FALSE）、`test_loop_pkt`（串口回环测试包编码与解析）、`test_maix_link`（MaixCAM2 帧编码与解析，解析器场景读 `protocol/vectors/maix_parse.txt`，与 Python 端共用）、`test_maix_msg`（各消息打包解包）、`test_time_sync`（时钟偏移估计）。
+- 目前已有的测试：`test_cli`（命令行参数拆分、命令匹配、把关函数）、`test_match_lock`（一键启动消抖、比赛模式命令白名单、nRF 把关）、`test_line_asm`（串口字节流切行）、`test_motor_calc`（电机占空比 → TIM1 比较值）、`test_encoder_calc`（编码器 16 位回绕增量、计数 → rpm）、`test_battery_calc`（ADC → 电池电压）、`test_crc16`（CRC-16/CCITT-FALSE）、`test_loop_pkt`（串口回环测试包编码与解析）、`test_maix_link`（MaixCAM2 帧编码与解析，解析器场景读 `protocol/vectors/maix_parse.txt`，与 Python 端共用）、`test_maix_msg`（各消息打包解包）、`test_time_sync`（时钟偏移估计）。
 - 金标准测试向量放在 `protocol/vectors/`，C 测试和 `Code/Tools/tests/` 的 Python 测试共用同一份文件。
 - 驱动里能在电脑上测的纯计算放在单独的 `*_calc.c`（不 include HAL），HAL 适配层（`motor.c`、`encoder.c`、`battery.c`）走台架实测。
 - 测哪些 seam 先和用户确认，见 `Docs/agents/skills.md` 第 1 节。
@@ -237,7 +237,7 @@ python Code/Tools/flash.py --port COM3 --no-build
 
 **上电流程**：打印一行启动信息（版本号、编译时间）→ 等 150 ms（大于 nRF24L01+ 上电复位时间 100 ms，数据手册 §5.7 Table 14）→ 自动执行一次 `selftest` → 进入命令行。
 
-**看板子**：LED0 以 1 Hz 闪烁表示固件在跑；LED1 常亮表示最近一次自检有失败项。
+**看板子**：LED0 以 1 Hz 闪烁表示固件在跑（调试模式），2 Hz 闪烁表示已进入比赛模式；LED1 常亮表示最近一次自检有失败项。
 
 **命令**（USART1，115200 8N1，`\r`、`\n`、`\r\n` 都算行结束，不回显；推荐用 `Code/Tools/serial_term.py`）：
 
@@ -255,12 +255,20 @@ python Code/Tools/flash.py --port COM3 --no-build
 | `uart loop <2\|3> <bytes> <rounds>` | **台架调试用**：串口双向 CRC 包压力测试，结果一行 key=value；USART2 配合 `Code/Tools/uart_loop.py`，USART3 用 PD8↔PD9 自环（Docs/tests/measurement-guide.md T12-A） |
 | `vlink [on\|off\|reset]` | MaixCAM2 链路（vision_link 任务，USART2）的统计：帧、丢帧、各消息计数、往返延迟、时钟偏移；`off` 把 USART2 让给 `uart loop 2`（T12-B） |
 | `reboot [boot]` | 软件复位；带 `boot` 时进入系统 Bootloader（`flash.py` 用，见 §7.1） |
+| `mode [match]` | 显示运行模式（比赛模式还显示一键启动以来的毫秒数）；`mode match` 不经 KEY0 进入比赛模式，**只用于台架测试比赛模式锁**，比赛时只用 KEY0 |
 
 **电机安全**（第二批起，详见 [`devices/motor.h`](devices/motor.h)）：
 - 上电默认两路电机滑行（AT8236 IN1 = IN2 = 0），自检不驱动电机。
 - `motor` 的到时停车由 TIM6 时基中断（1 ms）完成，不依赖命令行任务：任务卡死时电机照样按时停下。Error_Handler 和 HardFault 里也会先停车。
 - 占空比和时长超出上限时直接拒绝，不钳位。
-- 比赛模式实现后，`motor`、`stop`、`led` 等控制命令必须拒绝执行（AGENTS.md 安全红线），见 `cli_task.c` 命令分发处的 TODO。
+- 比赛模式下命令行只放行只读命令，见下面「比赛模式锁」。
+
+**比赛模式锁**（`safety/match_lock.h`，`app/safety_task.h`；实测 [`measurement-guide.md`](../../Docs/tests/measurement-guide.md) T14）：
+- 一键启动 = KEY0（PB9）：上电后先稳定松开 200 ms 才「上膛」，然后按下 ≥ 30 ms、**松开** ≥ 30 ms 时进入比赛模式。在松手时启动，启动那一刻手已经离开车身（赛题：启动后不得触碰作品）；上电时按着或按键卡死都不会误启动。safety 任务 1 kHz 轮询。
+- 比赛模式只能由复位退出。进入时：两路电机滑行并从此拒绝 `motor`（驱动层 `motor_lock_manual`）、重新打开 MaixCAM2 链路；HEARTBEAT 的 mode 字段变为 1。
+- 命令行把关是「先查、后执行」，刚好在两者之间切换模式时，执行点自己兜底：电机驱动拒绝人工指令、`vision_link_enable(false)` 被忽略、心跳任务在比赛模式下不理会 `led` 的手动状态、`uart loop` 每包检查并中止。
+- 命令行白名单（其余一律回复 `denied: …`）：`help` `ver` `uptime` `bat` 以及不带参数的 `mode` `vlink`。`enc` 也被拒绝：它会取走编码器增量，比赛中归控制任务。
+- 比赛模式下 `reboot boot` 被拒绝，`flash.py` 会自动改走 DTR/RTS 备用路线（§7.1）；也可以按复位键回到调试模式再烧。
 
 **自检项与判定标准**：
 

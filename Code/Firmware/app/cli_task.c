@@ -21,6 +21,7 @@
 #include "log.h"
 #include "motor.h"
 #include "nrf24.h"
+#include "safety_task.h"
 #include "selftest.h"
 #include "sysboot.h"
 #include "time_us.h"
@@ -62,6 +63,9 @@
 /** vlink reset 后等 vision_link 任务执行清零的时间（ms）：它每 2 ms 一轮，留足余量 */
 #define CLI_VLINK_RESET_WAIT_MS 10u
 
+/** mode match 之后等 safety 任务执行切换的时间（ms）：它每 1 ms 一轮，等 2 ms 一定已经切换 */
+#define CLI_MODE_SWITCH_WAIT_MS 2u
+
 /** uart loop 命令允许的串口号范围：2 = USART2（MaixCAM2 链路），3 = USART3（PD8↔PD9 自环） */
 #define CLI_UART_LOOP_PORT_MIN 2
 #define CLI_UART_LOOP_PORT_MAX 3
@@ -82,6 +86,7 @@ static cli_result_t cmd_bat(int argc, char *argv[]);
 static cli_result_t cmd_uart(int argc, char *argv[]);
 static cli_result_t cmd_vlink(int argc, char *argv[]);
 static cli_result_t cmd_reboot(int argc, char *argv[]);
+static cli_result_t cmd_mode(int argc, char *argv[]);
 
 /** 命令表（README §8）；min_args/max_args 不含命令名本身，参数个数由 cli_dispatch 先行检查。
  *  motor / stop / enc / bat 只供台架调试（README §8、Docs/tests/measurement-guide.md T10） */
@@ -102,6 +107,7 @@ static const cli_cmd_t commands[] = {
     {"uart", 4, 4, cmd_uart, "uart loop <2|3> <bytes> <rounds>  CRC packet stress test (see T12)"},
     {"vlink", 0, 1, cmd_vlink, "vlink [on|off|reset]  MaixCAM2 link stats (USART2, see T12-B)"},
     {"reboot", 0, 1, cmd_reboot, "reboot [boot]  software reset; 'boot' enters system bootloader"},
+    {"mode", 0, 1, cmd_mode, "mode [match]  show debug/match mode; 'match' = bench test of the lock (use KEY0 in a real match)"},
 };
 static const size_t command_count = sizeof commands / sizeof commands[0];
 
@@ -246,7 +252,12 @@ static cli_result_t cmd_motor(int argc, char *argv[])
         return CLI_ERR_HANDLER;
     }
 
-    motor_set_timed(id, duty, (uint32_t)ms);
+    // 比赛模式已经开始（把关之后才切换的竞争情况）时驱动层会拒绝
+    if (!motor_set_timed(id, duty, (uint32_t)ms))
+    {
+        log_printf("motor: rejected, match mode\r\n");
+        return CLI_ERR_HANDLER;
+    }
     log_printf("motor %s duty %" PRId32 " permille for %" PRId32 " ms\r\n", argv[1], duty, ms);
     return CLI_OK;
 }
@@ -406,6 +417,10 @@ static cli_result_t cmd_uart(int argc, char *argv[])
                r.rx.crc_errors, r.rx.lost_pkts, r.rx.skipped_bytes, r.uart_delta.rx_bytes,
                r.uart_delta.dropped_bytes, r.uart_delta.err_ore, r.uart_delta.err_fe,
                r.uart_delta.err_ne, r.elapsed_ms);
+    if (r.aborted)
+    {
+        log_printf("uart loop aborted: match mode started\r\n");
+    }
     // 自环时发、收是同一条线：直接给出丢字节数（发出 − CRC 正确收到）和错误总数
     if (port == UART_PORT_3)
     {
@@ -512,6 +527,41 @@ static cli_result_t cmd_reboot(int argc, char *argv[])
 }
 
 /**
+ * @brief mode [match]：打印当前运行模式；带 match 时不经 KEY0 进入比赛模式（台架测试比赛模式锁用）。
+ * @param argc 1 或 2（cli_dispatch 已检查）
+ * @param argv argv[1] 可选，只接受 "match"
+ * @return 参数合法返回 CLI_OK，否则打印用法并返回 CLI_ERR_HANDLER
+ *
+ * 比赛模式下只放行不带参数的 mode（safety/match_lock.c 白名单），比赛模式本身只能由复位退出。
+ * 在命令行任务里由 cli_dispatch 调用，不能在中断里调用。
+ */
+static cli_result_t cmd_mode(int argc, char *argv[])
+{
+    if (argc == 2)
+    {
+        if (strcmp(argv[1], "match") != 0)
+        {
+            log_printf("usage: mode [match]\r\n");
+            return CLI_ERR_HANDLER;
+        }
+        // 只置请求，由 safety 任务在 1 ms 内执行；稍等再打印，读到的就是切换后的状态
+        safety_request_match();
+        osDelay(CLI_MODE_SWITCH_WAIT_MS);
+    }
+
+    uint32_t elapsed_ms;
+    if (safety_match_elapsed_ms(&elapsed_ms))
+    {
+        log_printf("mode=match elapsed_ms=%" PRIu32 "\r\n", elapsed_ms);
+    }
+    else
+    {
+        log_printf("mode=debug\r\n");
+    }
+    return CLI_OK;
+}
+
+/**
  * @brief 行组装器的回调：执行一行命令，并对解析错误给出提示。
  * @param line 一行命令（会被 cli_dispatch 原地修改）
  * @param ctx  未用（line_asm 的通用回调参数）
@@ -521,11 +571,9 @@ static cli_result_t cmd_reboot(int argc, char *argv[])
 static void on_line(char *line, void *ctx)
 {
     (void)ctx;
-    // 安全红线（AGENTS.md）：比赛模式（一键启动后）固件必须拒绝一切人工控制指令，只允许遥测输出——赛题禁止遥控。
-    // 目前固件还没有比赛模式，只有调试模式，所以这里全部放行。
-    // TODO(胡珺杰): 比赛模式实现后，在分发之前拦截：motor、stop、led、reboot、uart、vlink on/off/reset 等控制类命令一律拒绝执行并提示，
-    //   只放行 help、ver、uptime、enc、bat 这类只读命令；拦截逻辑写成纯函数并加电脑端测试
-    cli_result_t res = cli_dispatch(commands, command_count, line);
+    // 安全红线（AGENTS.md）：比赛模式（一键启动后）拒绝一切人工控制指令，只允许遥测和只读查询——赛题禁止遥控。
+    // 把关在处理函数之前（safety_cli_gate → match_gate_cli 白名单，默认拒绝，电脑端测试 test_match_lock）
+    cli_result_t res = cli_dispatch_gated(commands, command_count, line, safety_cli_gate, NULL);
 
     // 只有解析层面的错误在这里提示；处理函数自己失败时已经打印过原因
     switch (res)
@@ -538,6 +586,9 @@ static void on_line(char *line, void *ctx)
             break;
         case CLI_ERR_TOO_MANY:
             log_printf("too many arguments (max %d words)\r\n", CLI_MAX_ARGS);
+            break;
+        case CLI_ERR_DENIED:
+            log_printf("denied: match mode accepts read-only commands only (reset to leave)\r\n");
             break;
         default:
             break;

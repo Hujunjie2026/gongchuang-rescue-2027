@@ -23,6 +23,12 @@ static bool is_blank(char c)
 
 cli_result_t cli_dispatch(const cli_cmd_t *table, size_t n, char *line)
 {
+    return cli_dispatch_gated(table, n, line, NULL, NULL);
+}
+
+cli_result_t cli_dispatch_gated(const cli_cmd_t *table, size_t n, char *line, cli_gate_t gate,
+                                void *ctx)
+{
     char *argv[CLI_MAX_ARGS];
     int argc = 0;
     char *p = line;
@@ -65,6 +71,11 @@ cli_result_t cli_dispatch(const cli_cmd_t *table, size_t n, char *line)
             if (argc - 1 < table[i].min_args || argc - 1 > table[i].max_args)
             {
                 return CLI_ERR_ARGC;
+            }
+            // 解析全部合法之后才把关：拒绝的提示只针对「能执行但现在不让执行」的命令
+            if (gate != NULL && !gate(argc, argv, ctx))
+            {
+                return CLI_ERR_DENIED;
             }
             return table[i].handler(argc, argv);
         }

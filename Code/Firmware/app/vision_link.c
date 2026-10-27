@@ -12,6 +12,7 @@
 #include "main.h"
 #include "maix_msg.h"
 #include "time_sync.h"
+#include "safety_task.h"
 #include "time_us.h"
 #include "uart_rx.h"
 #include "uart_tx.h"
@@ -34,8 +35,10 @@
 #define VLINK_POSE_US      20000u
 /** 视觉离线判定：超过 200 ms 没有收到任何帧（协议 §5） */
 #define VLINK_OFFLINE_US 200000u
-/** HEARTBEAT 的占位值：调试模式、红方、1 号出发区（一键启动和选边实现后替换） */
+/** HEARTBEAT 的 mode 字段取值（协议 §3：0 调试 / 1 比赛 / 2 结束）；「结束」等策略层实现比赛计时后再发 */
 #define VLINK_MODE_DEBUG         0u
+#define VLINK_MODE_MATCH         1u
+/** HEARTBEAT 的占位值：红方、1 号出发区（选边实现后替换） */
 #define VLINK_SIDE_RED           0u
 #define VLINK_START_ZONE_DEFAULT 1u
 
@@ -44,6 +47,25 @@ static const osThreadAttr_t vlink_attr = {
     .stack_size = VLINK_STACK_BYTES,
     .priority = osPriorityNormal, // §10：vision_link 优先级「中」
 };
+
+/**
+ * @brief 把运行模式换成 HEARTBEAT 的 mode 字段（协议 §3），视觉端据此知道比赛是否已经开始。
+ * @return VLINK_MODE_DEBUG 或 VLINK_MODE_MATCH
+ *
+ * 逐项映射而不是直接强转枚举：run_mode_t 以后增加取值时，default 分支保守地报「调试」，
+ * 不会把一个协议里没有定义的数发给视觉端。只在 vision_link 任务里调用。
+ */
+static uint8_t heartbeat_mode(void)
+{
+    switch (safety_mode())
+    {
+        case MODE_MATCH:
+            return VLINK_MODE_MATCH;
+        case MODE_DEBUG:
+        default:
+            return VLINK_MODE_DEBUG;
+    }
+}
 static const osMutexAttr_t vlink_mutex_attr = {
     .name = "vision_link",
     .attr_bits = osMutexPrioInherit,
@@ -267,7 +289,7 @@ static void vision_link_task(void *argument)
         if (due(now, &next_hb, VLINK_HEARTBEAT_US))
         {
             out.id = MAIX_MSG_HEARTBEAT;
-            out.u.heartbeat = (maix_heartbeat_t){time_us(), VLINK_MODE_DEBUG, VLINK_SIDE_RED,
+            out.u.heartbeat = (maix_heartbeat_t){time_us(), heartbeat_mode(), VLINK_SIDE_RED,
                                                  VLINK_START_ZONE_DEFAULT};
             send_msg(&out);
         }
@@ -295,6 +317,12 @@ void vision_link_start(void)
 void vision_link_enable(bool on)
 {
     osMutexAcquire(vlink_lock, osWaitForever);
+    // 比赛模式下不允许关闭链路：命令行把关之后才切换到比赛模式的竞争情况在这里兜底
+    if (!on && safety_mode() == MODE_MATCH)
+    {
+        osMutexRelease(vlink_lock);
+        return;
+    }
     if (!on)
     {
         vlink_idle = false; // 由任务在进入关闭分支时重新置 true

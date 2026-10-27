@@ -21,7 +21,7 @@ enable_testing()
 # 注册一个测试可执行文件：名字、测试源文件、被测源文件
 function(fw_add_test name)
     add_executable(${name} ${ARGN})
-    target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${FW_DIR}/protocol ${FW_DIR}/devices)
+    target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${FW_DIR}/protocol ${FW_DIR}/devices ${FW_DIR}/safety)
     # 测试代码和被测代码都开全警告，并把警告当错误，保证纯逻辑模块在主机上也干净
     target_compile_options(${name} PRIVATE -Wall -Wextra -Werror)
     # 金标准测试向量目录（C 与 Python 实现共用），测试运行时按这个绝对路径打开文件
@@ -40,3 +40,4 @@ fw_add_test(test_loop_pkt test_loop_pkt.c vec_util.c ${FW_DIR}/protocol/loop_pkt
 fw_add_test(test_maix_link test_maix_link.c vec_util.c ${FW_DIR}/protocol/maix_link.c ${FW_DIR}/protocol/crc16.c)
 fw_add_test(test_maix_msg test_maix_msg.c vec_util.c ${FW_DIR}/protocol/maix_msg.c)
 fw_add_test(test_time_sync test_time_sync.c ${FW_DIR}/protocol/time_sync.c)
+fw_add_test(test_match_lock test_match_lock.c ${FW_DIR}/safety/match_lock.c)

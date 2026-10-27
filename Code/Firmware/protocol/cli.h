@@ -28,7 +28,17 @@ typedef enum
     CLI_ERR_ARGC,     /**< 参数个数不在该命令允许的范围内，处理函数未被调用 */
     CLI_ERR_TOO_MANY, /**< 拆出的参数超过 CLI_MAX_ARGS 个，处理函数未被调用 */
     CLI_ERR_HANDLER,  /**< 处理函数自己报告失败（例如参数取值非法） */
+    CLI_ERR_DENIED,   /**< 把关函数拒绝（比赛模式下的控制类命令），处理函数未被调用 */
 } cli_result_t;
+
+/**
+ * @brief 把关函数：决定一条已经通过解析的命令能不能执行（比赛模式锁用，见 safety/match_lock.h）。
+ * @param argc 参数个数，含命令名
+ * @param argv 参数数组，argv[0] 是命令名
+ * @param ctx  调用方传给 cli_dispatch_gated 的上下文
+ * @return 允许执行返回 true
+ */
+typedef bool (*cli_gate_t)(int argc, char *const argv[], void *ctx);
 
 /**
  * @brief 命令处理函数。
@@ -62,6 +72,21 @@ typedef struct
  * 可重入（不使用全局状态）；不能在中断里调用（处理函数一般会打印日志）。
  */
 cli_result_t cli_dispatch(const cli_cmd_t *table, size_t n, char *line);
+
+/**
+ * @brief 同 cli_dispatch()，但在调用处理函数之前先问把关函数。
+ * @param table 命令表，n 项
+ * @param n     命令表项数
+ * @param line  一行文字，会被原地修改（同 cli_dispatch）
+ * @param gate  把关函数；为 NULL 时不把关
+ * @param ctx   原样传给 gate
+ * @return 把关拒绝时返回 CLI_ERR_DENIED；其余同 cli_dispatch()
+ *
+ * 只有命令名存在、参数个数合法的命令才会去问 gate；空行、未知命令、参数个数错照常返回各自的错误。
+ * 可重入（不使用全局状态）；不能在中断里调用。
+ */
+cli_result_t cli_dispatch_gated(const cli_cmd_t *table, size_t n, char *line, cli_gate_t gate,
+                                void *ctx);
 
 /**
  * @brief 把一个参数解析成十进制整数，并检查取值范围（处理函数里解析数值参数用）。

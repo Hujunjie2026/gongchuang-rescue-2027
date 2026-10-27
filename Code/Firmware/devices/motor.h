@@ -15,6 +15,7 @@
 #ifndef MOTOR_H
 #define MOTOR_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /** 电机编号：电机 A = D157B「电机A接口」（编码器 E1），电机 B =「电机B接口」（编码器 E2） */
@@ -48,15 +49,25 @@ void motor_init(void);
 void motor_set(motor_id_t id, int32_t duty_permille);
 
 /**
- * @brief 设置一个电机的占空比，duration_ms 毫秒后自动滑行停车（台架命令 motor 用）。
+ * @brief 设置一个电机的占空比，duration_ms 毫秒后自动滑行停车（台架命令 motor 用，属于人工控制）。
  * @param id            MOTOR_A 或 MOTOR_B；其他值忽略
  * @param duty_permille 同 motor_set()
  * @param duration_ms   持续时间，单位 ms，1..UINT32_MAX；传 0 等同于立即停车
+ * @return 已执行返回 true；motor_lock_manual() 之后一律拒绝、不动电机，返回 false
  *
  * 到时停车在 motor_tick_1ms()（TIM6 中断）里完成，误差 ≤ 1 ms，与调用者是否还在运行无关。
  * 再次调用会重新计时。可在任务里调用，不能在中断里调用（没有必要，也避免与时基中断重入）。
  */
-void motor_set_timed(motor_id_t id, int32_t duty_permille, uint32_t duration_ms);
+bool motor_set_timed(motor_id_t id, int32_t duty_permille, uint32_t duration_ms);
+
+/**
+ * @brief 进入比赛模式时调用：两路电机滑行，并从此拒绝 motor_set_timed()（人工控制），直到复位。
+ *
+ * 和 motor_set_timed() 的检查在同一个关中断临界区里，所以命令行任务即使已经通过了比赛模式把关、
+ * 又被抢占，恢复后也启动不了电机（命令把关的「先查后做」竞争在这一层兜底）。
+ * motor_set() 不受影响，它留给比赛中的控制任务。可在任务里调用，可重入。
+ */
+void motor_lock_manual(void);
 
 /**
  * @brief 两路电机立即滑行，并取消所有定时。

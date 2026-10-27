@@ -5,6 +5,7 @@
  * 任务一览（FreeRTOS 堆 32 KB，见 FreeRTOSConfig.h configTOTAL_HEAP_SIZE；
  * 优先级按 Docs/plan/system-design.md §10 的任务表）：
  *   | 任务        | 优先级     | 栈   | 作用                                    |
+ *   | safety      | High       | 2 KB | 1 kHz 轮询 KEY0 一键启动、比赛模式锁（safety_task.h） |
  *   | vision_link | Normal     | 2 KB | MaixCAM2 链路收发、时间同步（vision_link.h） |
  *   | heartbeat   | Low1       | 1 KB | LED0 1 Hz 闪烁、LED1 自检状态、临时喂狗   |
  *   | cli         | Low        | 4 KB | 启动信息、自检、命令行                    |
@@ -20,6 +21,7 @@
 #include "log.h"
 #include "main.h"
 #include "motor.h"
+#include "safety_task.h"
 #include "spi1.h"
 #include "uart_tx.h"
 #include "vision_link.h"
@@ -59,6 +61,7 @@ void app_start(void)
     {
         Error_Handler();
     }
-    // MaixCAM2 链路任务（内部创建，失败同样停机）
+    // 比赛模式锁（一键启动）和 MaixCAM2 链路任务（内部创建，失败同样停机）
+    safety_start();
     vision_link_start();
 }

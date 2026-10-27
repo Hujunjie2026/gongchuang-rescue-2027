@@ -7,7 +7,8 @@
  * 帧层、消息层、时间同步的纯逻辑分别在 protocol/maix_link、maix_msg、time_sync（电脑端有测试）。
  *
  * 发送：HEARTBEAT 10 Hz、TIME_SYNC_REQ 1 Hz、POSE 50 Hz。POSE 目前填 (0, 0, 0)：
- * TODO(胡珺杰): est 任务（EKF）完成后改为发送真实位姿；mode/side/start_zone 接入一键启动与选边。
+ * HEARTBEAT 的 mode 跟随一键启动（safety_task.h）。
+ * TODO(胡珺杰): est 任务（EKF）完成后改为发送真实位姿；side/start_zone 接入选边。
  * 接收：统计各类消息、未知 msg_id、长度不符；TIME_SYNC_RESP 交给时间同步估计器；
  * 超过 200 ms 没收到任何帧判定视觉离线（协议 §5）。各消息的业务处理（目标、对手、地标）等策略层实现后再接。
  *
@@ -61,7 +62,8 @@ void vision_link_start(void);
  * @param on true 打开
  *
  * 打开时清空帧解析器的半帧残留。关闭时等任务确认停止读 USART2 再返回（最多约 50 ms），
- * 返回后调用方可以安全地读 USART2。可在任意任务里调用（关闭时会阻塞），不能在中断里调用。
+ * 返回后调用方可以安全地读 USART2。比赛模式下关闭请求被忽略（链路保持打开）。
+ * 可在任意任务里调用（关闭时会阻塞），不能在中断里调用。
  */
 void vision_link_enable(bool on);
 

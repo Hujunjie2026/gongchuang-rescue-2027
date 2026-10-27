@@ -10,6 +10,7 @@
 
 #include "cmsis_os.h"
 #include "log.h"
+#include "safety_task.h"
 #include "time_us.h"
 #include "uart_tx.h"
 
@@ -105,6 +106,12 @@ bool uart_loop_run(uart_port_t port, uint32_t payload_len, uint32_t rounds, uart
     uint32_t prng = UART_LOOP_PRNG_SEED;
     for (uint32_t i = 0; i < rounds; i++)
     {
+        // 台架测试不能延续到比赛中：进入比赛模式就停止发送，也不再读串口（USART2 要还给 vision_link）
+        if (safety_mode() == MODE_MATCH)
+        {
+            rep->aborted = true;
+            break;
+        }
         for (uint32_t k = 0; k < payload_len; k++)
         {
             payload[k] = (uint8_t)xorshift32(&prng);
@@ -122,8 +129,8 @@ bool uart_loop_run(uart_port_t port, uint32_t payload_len, uint32_t rounds, uart
         (void)drain(port, 0);
     }
 
-    // 第 3 步：发完后继续收，直到连续 1 s 没有新字节
-    while (drain(port, UART_LOOP_IDLE_MS) > 0)
+    // 第 3 步：发完后继续收，直到连续 1 s 没有新字节（中止时跳过，见上）
+    while (!rep->aborted && drain(port, UART_LOOP_IDLE_MS) > 0)
     {
     }
     // 空闲等待本身不算传输时间。osDelay 类等待可能比 1000 ms 短不到 1 个节拍，

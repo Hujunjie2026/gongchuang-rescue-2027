@@ -30,6 +30,9 @@ static volatile uint32_t *const motor_ccr_in2[MOTOR_COUNT] = {&TIM1->CCR2, &TIM1
 /** motor_set_timed() 的剩余时间，单位 ms；0 表示没有定时。任务里写、TIM6 中断里减，都在关中断状态下访问 */
 static uint32_t motor_remaining_ms[MOTOR_COUNT];
 
+/** true = 已进入比赛模式，拒绝 motor_set_timed()（人工控制）；只在关中断状态下读写，只会从 false 变 true */
+static bool manual_locked;
+
 /**
  * @brief 把一个电机的占空比写进 TIM1 比较寄存器（不改动定时状态）。
  * @param id            MOTOR_A 或 MOTOR_B（调用方已检查）
@@ -89,11 +92,11 @@ void motor_set(motor_id_t id, int32_t duty_permille)
     __set_PRIMASK(primask);
 }
 
-void motor_set_timed(motor_id_t id, int32_t duty_permille, uint32_t duration_ms)
+bool motor_set_timed(motor_id_t id, int32_t duty_permille, uint32_t duration_ms)
 {
     if ((unsigned)id >= MOTOR_COUNT)
     {
-        return;
+        return false;
     }
     // 定时为 0 没有意义，按「立即停」处理，避免电机以非零占空比持续转下去
     if (duration_ms == 0u)
@@ -102,9 +105,30 @@ void motor_set_timed(motor_id_t id, int32_t duty_permille, uint32_t duration_ms)
     }
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
+    // 比赛模式锁的最后一道关：和 motor_lock_manual() 在同一种临界区里读写，二者不可能交错
+    if (manual_locked)
+    {
+        __set_PRIMASK(primask);
+        return false;
+    }
     // 占空比和剩余时间在同一个临界区里设置，时基中断看不到「已经在转、但还没开始计时」的中间状态
     motor_apply(id, duty_permille);
     motor_remaining_ms[id] = duration_ms;
+    __set_PRIMASK(primask);
+    return true;
+}
+
+void motor_lock_manual(void)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    // 先上锁再停车，都在同一个临界区里：之后任何 motor_set_timed 都会被拒绝
+    manual_locked = true;
+    for (unsigned i = 0; i < MOTOR_COUNT; i++)
+    {
+        motor_remaining_ms[i] = 0u;
+        motor_apply((motor_id_t)i, 0);
+    }
     __set_PRIMASK(primask);
 }
 

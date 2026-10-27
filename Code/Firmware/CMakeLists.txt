@@ -47,6 +47,7 @@ set(FW_USER_SOURCES
     app/app.c
     app/cli_task.c
     app/heartbeat.c
+    app/safety_task.c
     app/selftest.c
     app/uart_loop.c
     app/vision_link.c
@@ -73,6 +74,7 @@ set(FW_USER_SOURCES
     protocol/maix_link.c
     protocol/maix_msg.c
     protocol/time_sync.c
+    safety/match_lock.c
 )
 
 # Add sources to executable
@@ -91,6 +93,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     bsp
     devices
     protocol
+    safety
 )
 
 # Add project symbols (macros)
