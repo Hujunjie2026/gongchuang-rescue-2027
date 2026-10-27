@@ -27,7 +27,8 @@ ser.open()
 | `uart_loop.py` | 经 MIXHUB 串口 A 与主控 USART2 双向互发 CRC 数据包，统计两个方向的丢字节和错误（T12-A） |
 | `loop_pkt.py` | 回环测试包的 CRC、编码、解析（与固件 `protocol/loop_pkt.c` 同格式，共用金标准向量） |
 | `maix_sim.py` | 用 `Code/Vision/link` 扮演 MaixCAM2，与主控 vision_link 任务按协议双向收发，统计丢帧、往返延迟、时钟漂移（T12-B） |
-| `nrf_term.py` | nRF 遥测终端：经 USB_24RF 显示车上遥测；`--ping` 测往返时间和丢包，`--burst` 测吞吐量，`--param-get/--param-set/--drive` 发上行消息（T7） |
+| `soak.py` | 全系统浸泡测试：maix_sim 满频率收发 + nRF 只收遥测 + 命令行每秒只读查询 + 每分钟 `top`，结束时汇总 CPU、栈余量、复位、各类错误计数与链路速率（T15）；`--cli COM3 --data COM5 --radio COM6 --minutes 30` |
+| `nrf_term.py` | nRF 遥测终端：经 USB_24RF 显示车上遥测；`--ping` 测往返时间和丢包，`--burst` 测吞吐量，`--param-get/--param-set/--drive` 发带序号的命令（30 ms 等应答、随机退避后重发，最多 5 次），`--cmd-test` 测命令首发 / 最终成功率并核对只执行一次（T7、nrf-link.md §5）。**比赛模式下只用默认监视模式，不发任何东西** |
 | `nrf_msg.py` | nRF 链路消息的打包解包（与固件 `protocol/nrf_msg.c` 同规格，共用金标准向量）；帧层用 `Code/Vision/link/maix_link.py` |
 | `nrf_probe.py` | nRF 空中参数摸底实验：GT-24 逐个组合收发，找出 USB_24RF 没有公开的参数；`scan` 做 RPD 信道扫描（T7） |
 | `flash.py` | 一条命令：编译 → 进 Bootloader（`reboot boot`，失败时 DTR/RTS）→ 烧录 → Go → 读启动日志，见 `Code/Firmware/README.md` §7.1 |

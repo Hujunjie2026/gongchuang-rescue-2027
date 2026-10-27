@@ -18,6 +18,8 @@
 
 ## 电机与驱动
 
+**W25Q16（核心板板载 SPI Flash）**：JEDEC ID EF 40 15（T9）。读写擦指令与时间按 Winbond W25Q16JV 数据手册 Rev H（2019-04-08，[原厂 PDF](https://www.winbond.com/resource-files/w25q16jv%20spi%20revh%2004082019%20plus.pdf)）：§9.1 Instruction Set Table 1 p.20（06h/05h/03h/02h/20h），页 256 B，扇区 4 KB，tPP 典型 0.4 / 最大 3 ms，tSE 典型 45 / 最大 400 ms（§10.6 p.62）。本板芯片后缀待核实。
+
 **WHEELTEC AT8236 驱动模块，子型号 D157B** — 本地路径：`元器件资料/【WHEELTEC】AT8236驱动模块附送资料/…V2.8_2026.07.25/`（资料里有 D107A 和 D157B 两种，**注意区分**）
 
 | 参数 | 值 | 来源 |
@@ -60,7 +62,7 @@
 | **DTS6012M**（待采购） | 0.2–20 m；精度 ±3 cm（0.2–6 m）；视场角 1.3°；默认 100 fps，可调 50/100/250；905 nm Class 1；UART 和 I²C；**仅限 3.3 V 供电**，典型电流 100 mA；6pin 0.8 mm 刺破式端子；1.35 g | 商品参数图；协议参考社区驱动库 [acornelissen/DTS6012M_UART](https://github.com/acornelissen/DTS6012M_UART)（默认 921600，帧头 0xA5，23 字节一帧，主动推送；有设置 I²C 地址的指令），**以官方手册为准** |
 | **SEN0628**（VL53L7CX + RP2040） | 8×8 测点；20–3500 mm；15–60 Hz；视场角 60°×60°（对角 90°）；精度 ±11 mm（≤200 mm）、±5%（>200 mm）；3.3–5 V，<80 mA；I²C 地址 0x30–0x33（驱动库默认 0x33）；UART 固定 115200；两种接口都是命令/应答式包协议（帧头 0x55）；状态字节 0xFF = 未就绪要轮询，ALLData 为 N×N 个 uint16 小端（mm），设模式后库等 5 s（库 commit 058db6ca，驱动 `devices/sen0628_calc.h`） | [DFRobot wiki](https://wiki.dfrobot.com/sen0628/)、[DFRobot_MatrixLidar](https://github.com/DFRobot/DFRobot_MatrixLidar)；本地 `元器件资料/VL53L7CX点阵激光传感器/` |
 | **BMI323 Gravity**（SEN0692） | 3.3–5 V，3.1 mA；用硬件开关切换 I²C 或 UART，切换后需重启生效；UART 为 Modbus RTU（默认 9600）；I²C 默认 0x4A，可选 0x4B–0x4D；板上有一颗 MCU 中转，传感器原生 ODR 最高 6400 Hz；有 INT 引脚。**I²C 寄存器是 DFRobot 自定义表**（地址 16 位小端，VID 0x3343、PID 6、ACC_X 0x0010 起 6 个 int16）；实测写地址后要等 ≥ 1 ms 才读到新数据（T13）；实测 FW 0x1000 | [DFRobot wiki](https://wiki.dfrobot.com/sen0692/)、[DFRobot_Multi_DOF_IMU](https://github.com/DFRobot/DFRobot_Multi_DOF_IMU) |
-| **HWT101** | 3.3–5 V（不得超过 5 V），<25 mA；UART 2400–921600；输出 0.1–500 Hz；静态 0.05°、动态 0.1°；也支持 I²C | 产品页；本地 `元器件资料/HWT101Z轴传感器/`（**目前是空的，请补充官方资料**） |
+| **HWT101** | 3.3–5 V（不得超过 5 V），<25 mA；UART 2400–921600；输出 0.1–500 Hz；静态 0.05°、动态 0.1°；也支持 I²C。串口帧 11 字节：0x55 \| 类型 \| 4 × int16 小端 \| 前 10 字节和；0x52 角速度 = 原始 / 32768 × 2000 °/s，0x53 角度 = 原始 / 32768 × 180° | 产品页；本地 `元器件资料/HWT101Z轴传感器/`（**目前是空的，请补充官方资料**）；协议取自官方 SDK [WitStandardProtocol_JY901](https://github.com/WITMOTION/WitStandardProtocol_JY901)（commit e8f4e3af，wit_c_sdk.c、REG.h、wit_c_sdk_normal.ino），解析器 `protocol/hwt101_parse.c` |
 | ~~VL53L1X（AD19-08J）~~ 已弃用 | 全视场 27°，ROI 最小 15°；I²C 上拉到 VIN；长距模式在强环境光下只能测 73 cm | 本地 `元器件资料/VL53L1X激光传感器/` |
 
 ## 视觉与通信

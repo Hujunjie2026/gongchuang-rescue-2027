@@ -102,12 +102,12 @@
 | Connectivity → USART3 | Asynchronous，PD8 TX / PD9 RX，115200 8N1。DMA：USART3_RX → **DMA1 Stream1（Ch4）Circular**；TX 用中断。NVIC：USART3 global interrupt | HWT101 默认 115200 |
 | Connectivity → I2C1 / I2C2 | I2C1 PB6 SCL / PB7 SDA，I2C2 PB10 SCL / PB11 SDA；**Fast Mode 400 kHz**，Duty 2；**不开 DMA**，NVIC 勾 event 和 error 中断 | 不开 DMA 的理由（用户 2026-10-25 同意）：单次传输短（BMI323G 每样本约 12 B，SEN0628 8×8 一帧约 130 B，400 kHz 下约 3 ms），中断方式已经不忙等；F4 的 I²C（v1）配 DMA 要处理收尾字节 NACK/STOP 的时序，收益只有约 1–2% CPU。pinmap §3 给 I2C1_RX / I2C2_RX 分配的 DMA1 S0 / S3 保留不动，以后 CPU 不够再开 |
 | Timers → TIM9 | CH1 = PWM Generation CH1（**PE5**），CH2 = PWM Generation CH2（**PE6**）；Prescaler = **167**，Counter Period = **19999**，Pulse = 0 | 定时器时钟 168 MHz（APB2 ×2）÷ 168 = 1 MHz（1 µs/计数），÷ 20000 = **50 Hz**；Pulse = 0 → 上电不输出脉冲，舵机不动 |
-| System Core → IWDG | Activated；Prescaler = **32**，Reload = **1499** | 超时 T = 32 × 1500 / fLSI；fLSI 17 / 32 / 47 kHz（数据手册 Table 35）→ **2.82 / 1.50 / 1.02 s**。标称 1.5 s 由用户 2026-10-25 同意：最短 1.02 s 要容得下 W25Q16 扇区擦除等阻塞操作（tSE 最大值**待核实**，第 8 项查原厂手册），最长 2.82 s 远小于 15 s 规则和安全层 5 s 判定。生成代码在 `MX_IWDG_Init` 里立即启动看门狗，USER CODE 区加了调试冻结（`__HAL_DBGMCU_FREEZE_IWDG`） |
+| System Core → IWDG | Activated；Prescaler = **32**，Reload = **1499** | 超时 T = 32 × 1500 / fLSI；fLSI 17 / 32 / 47 kHz（数据手册 Table 35）→ **2.82 / 1.50 / 1.02 s**。标称 1.5 s 由用户 2026-10-25 同意：最短 1.02 s 要容得下 W25Q16 扇区擦除等阻塞操作（W25Q16JV 手册 Rev H p.62：tSE 最大 400 ms，满足），最长 2.82 s 远小于 15 s 规则和安全层 5 s 判定。生成代码在 `MX_IWDG_Init` 里立即启动看门狗，USER CODE 区加了调试冻结（`__HAL_DBGMCU_FREEZE_IWDG`） |
 | NVIC | USART2、USART3、I2C1/2 EV/ER、DMA1 Stream1/5/6 的 Preemption Priority 全部 **5** | 这些中断都会调用 FreeRTOS API，优先级数值必须 ≥ 5（configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY） |
 
 生成代码顺带在 `SystemClock_Config` 里打开了 LSI（`RCC_OSCILLATORTYPE_LSI`，IWDG 的时钟源），PLL 和各总线分频没有变。
 
-**IWDG 与烧录**：第 7 项 safety 任务完成之前，由 heartbeat 任务每 500 ms 临时喂狗。实测在看门狗运行时用 §7.1 的 `reboot boot` 烧录（编程约 16 s，是超时的 10 倍）仍然成功，说明软件复位后 IWDG 已停，进入 Bootloader 不会被看门狗打断。前提是选项字节 WDG_SW 为出厂默认的「软件看门狗」；如果改成硬件看门狗，上电即启动、复位也停不下来，这个流程就不成立。
+**IWDG 与烧录**：喂狗由 safety 任务负责（`safety/wdg_monitor.h`，见 §8「看门狗」）。实测在看门狗运行时用 §7.1 的 `reboot boot` 烧录（编程约 16 s，是超时的 10 倍）仍然成功，说明软件复位后 IWDG 已停，进入 Bootloader 不会被看门狗打断。前提是选项字节 WDG_SW 为出厂默认的「软件看门狗」；如果改成硬件看门狗，上电即启动、复位也停不下来，这个流程就不成立。
 
 ## 2. 目录约定（生成工程后）
 
@@ -259,6 +259,9 @@ python Code/Tools/flash.py --port COM3 --no-build
 | `i2c [scan\|lines\|xfer ...]` | I²C1/I²C2 统计（成功、NACK、总线错误、超时、恢复次数、最近错误码、SCL/SDA 电平）；`scan <1\|2>` 扫地址；`lines <1\|2>` 接线诊断（逐根拉低看读回）；`xfer <1\|2> <addr> <hex\|-> <delay_ms> <rdlen>` 写→等→读。说明见 [`app/i2c_cmd.h`](app/i2c_cmd.h) |
 | `imu [noise <n>]` | BMI323（imu 任务）状态、统计、最新一帧（mg、mdps）；`noise <n>` 连续取 n 个样本打印每轴均值 / 标准差（T13） |
 | `tof [noise <n>]` | SEN0628（tof 任务）状态、统计、最新 8×8 帧（mm）；`noise <n>` 打印每个测点的标准差表和均值表（T13） |
+| `top [ms]` | 各任务 CPU 占用（统计窗口默认 1000 ms）、栈余量最小值、堆余量、复位原因、看门狗复位次数（T15） |
+| `wdg [test]` | 各被监视任务距上次报到的毫秒数、复位原因、上一轮卡死的任务；`test` 打开永不报到的假任务，约 0.5 s 后停止喂狗、1–3 s 内复位（验证看门狗链路） |
+| `param [set <id> <v> \| save \| load \| defaults]` | 可调参数表（编号见 nrf-link.md §4）：列表、改内存值（立即生效）、写 W25Q16（两个 4 KB 扇区轮流写，掉电不丢旧值）、重新读、恢复默认 |
 | `mode [match]` | 显示运行模式（比赛模式还显示一键启动以来的毫秒数）；`mode match` 不经 KEY0 进入比赛模式，**只用于台架测试比赛模式锁**，比赛时只用 KEY0 |
 
 **电机安全**（第二批起，详见 [`devices/motor.h`](devices/motor.h)）：
@@ -271,11 +274,15 @@ python Code/Tools/flash.py --port COM3 --no-build
 - 一键启动 = KEY0（PB9）：上电后先稳定松开 200 ms 才「上膛」，然后按下 ≥ 30 ms、**松开** ≥ 30 ms 时进入比赛模式。在松手时启动，启动那一刻手已经离开车身（赛题：启动后不得触碰作品）；上电时按着或按键卡死都不会误启动。safety 任务 1 kHz 轮询。
 - 比赛模式只能由复位退出。进入时：两路电机滑行并从此拒绝 `motor`（驱动层 `motor_lock_manual`）、重新打开 MaixCAM2 链路；HEARTBEAT 的 mode 字段变为 1。
 - 命令行把关是「先查、后执行」，刚好在两者之间切换模式时，执行点自己兜底：电机驱动拒绝人工指令、`vision_link_enable(false)` 被忽略、心跳任务在比赛模式下不理会 `led` 的手动状态、`uart loop` 每包检查并中止。
-- 命令行白名单（其余一律回复 `denied: …`）：`help` `ver` `uptime` `bat` 以及不带参数的 `mode` `vlink` `nrf` `i2c` `imu` `tof`。
-- nRF 上行消息只处理 `PING`，其余丢弃（[`nrf-link.md`](../../Docs/protocols/nrf-link.md) §5）；链路不能被关闭，进入比赛模式时会被重新打开。`enc` 也被拒绝：它会取走编码器增量，比赛中归控制任务。
+- 命令行白名单（其余一律回复 `denied: …`）：`help` `ver` `uptime` `bat` 以及不带参数的 `mode` `vlink` `nrf` `i2c` `imu` `tof` `top` `wdg` `param`。
+- nRF 上行消息只处理 `PING`，其余丢弃（[`nrf-link.md`](../../Docs/protocols/nrf-link.md) §6）；链路不能被关闭，进入比赛模式时会被重新打开。`enc` 也被拒绝：它会取走编码器增量，比赛中归控制任务。
 - 比赛模式下 `reboot boot` 被拒绝，`flash.py` 会自动改走 DTR/RTS 备用路线（§7.1）；也可以按复位键回到调试模式再烧。
 
-**I²C 传感器**（`app/sensors.h`；实测 T13）：传感器由 GOD6 供电，先插 USB 再开 D157B 时比主控晚约 100 ms 上电。imu / tof 任务初始化失败不算故障，每 500 ms 重试，在线后连续 5 次读失败回到重试；状态变化时打印 `[imu] …` / `[tof] …` 一行。总线超时或总线错误时 `bsp/i2c_bus.c` 自动恢复总线（9 个 SCL 时钟 + STOP + 重新初始化）。
+**I²C 传感器**（`app/sensors.h`；实测 T13）：传感器由 GOD6 供电，先插 USB 再开 D157B 时比主控晚约 100 ms 上电。imu / tof 任务初始化失败不算故障，每 500 ms 重试（连续 10 次失败后改为 10 s 一次），在线后连续 5 次读失败回到重试；状态变化时打印 `[imu] …` / `[tof] …` 一行。总线超时或总线错误时 `bsp/i2c_bus.c` 自动恢复总线（9 个 SCL 时钟 + STOP + 重新初始化）。
+
+**看门狗**（`safety/wdg_monitor.h`、`app/safety_task.c`）：safety 任务每 100 ms 检查一次，telemetry、vision_link、imu、heartbeat 都在 1 s 内、tof 在 2 s 内报到过才喂 IWDG；有任务超时就停止喂狗，IWDG 在 1.02–2.82 s 后复位。卡死的任务名先写进 `.noinit`，复位后启动信息打印 `reset=iwdg iwdg_resets=N stalled=<任务>`。命令行任务不受监视（`nrf scan`、`imu noise` 等实验命令会长时间阻塞）。
+
+**参数**（`app/params.h`、`protocol/param_blob.h`）：上电后命令行任务在自检前从 W25Q16 最后两个扇区读回参数（`[params] loaded from flash` / `using defaults`）；`PARAM_SET`（nRF）和 `param set` 只改内存，`param save` 才写 Flash。
 
 **自检项与判定标准**：
 
