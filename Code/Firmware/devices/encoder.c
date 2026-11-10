@@ -80,6 +80,16 @@ int32_t encoder_read_delta(motor_id_t id)
     return (int32_t)diff;
 }
 
+void encoder_get_totals(int32_t counts[MOTOR_COUNT])
+{
+    // 同一节拍的两轮计数必须成对读取；保留调用者先前的中断屏蔽状态。
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq(); // 防止 TIM6 在两次读取之间更新。
+    counts[MOTOR_A] = (int32_t)encoder_total[MOTOR_A];
+    counts[MOTOR_B] = (int32_t)encoder_total[MOTOR_B];
+    __set_PRIMASK(primask); // 只恢复先前状态，不无条件开中断。
+}
+
 void encoder_tick_1ms(void)
 {
     if (!encoder_ready)

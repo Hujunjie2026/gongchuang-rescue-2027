@@ -5,6 +5,7 @@
 
 功能：
 - 默认：每秒打印一行最新的 TLM_STATE（含电池电压）和收帧速率，结束时打印帧层统计（按 seq 统计丢帧）。
+- ``--diag snapshot|low|mid|high|bench``：单帧点阵、持续只读诊断或逐档实测；持续模式每 1.5 秒续租。
 - ``--ping N``：以 ``--ping-hz`` 发 N 个 PING，统计往返时间和丢失。
 - ``--burst MS --cli COMx``：经主控命令行发 ``nrf burst MS``，统计收到的 TEST_BURST 帧，算吞吐量和丢帧。
 - ``--param-get ID`` / ``--param-set ID VALUE`` / ``--drive L R``：发一条带序号的命令，按确认重发规则等应答
@@ -28,6 +29,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import random
 import statistics
 import sys
@@ -39,6 +41,7 @@ from pathlib import Path
 import serial
 
 import nrf_msg as nm
+from nrf_diag import Diagnostics, PROFILES, STREAMS, run_diagnostics
 from serial_term import open_port
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Vision" / "link"))
@@ -88,6 +91,7 @@ class Link:
         self.lock = threading.Lock()
         self.counts: Counter[int] = Counter()
         self.latest: dict[int, tuple[int, ...]] = {}
+        self.diagnostics: Diagnostics | None = None
         self.pongs: dict[int, int] = {}      # PING seq → RTT µs
         self.burst_idx: list[int] = []       # 收到的 TEST_BURST idx
         self.acks: dict[int, tuple[int, tuple[int, ...]]] = {}  # 命令序号 → (应答编号, 字段)
@@ -126,6 +130,8 @@ class Link:
             return
         self.counts[msg_id] += 1
         self.latest[msg_id] = fields
+        if self.diagnostics is not None:
+            self.diagnostics.feed(msg_id, fields, time.monotonic())
         if msg_id == nm.PONG:
             ping_seq, pc_us, _ = fields
             self.pongs[ping_seq] = (t - pc_us) & 0xFFFFFFFF
@@ -172,7 +178,9 @@ class Link:
             while True:
                 with self.lock:
                     got = self.acks.pop(seq, None)
-                if got is not None and got[0] == want:
+                # 序号可能回绕：确认命令编号（或参数 ID）也要吻合，避免把别种迟到应答当成功。
+                ref = fields[0] if want == nm.PARAM_VALUE else msg_id
+                if got is not None and got[0] == want and got[1][1] == ref:
                     return True, attempt, got[1]
                 left = t_end - time.monotonic()
                 if left <= 0:
@@ -386,7 +394,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", required=True, help="USB nRF 收发器串口")
     ap.add_argument("--cli", help="主控命令行串口（--burst 需要）")
-    ap.add_argument("--seconds", type=float, default=10.0, help="默认模式的监视时长（秒）")
+    ap.add_argument("--seconds", type=float, default=10.0, help="监视时长；诊断基准为每档时长（秒）")
+    ap.add_argument("--diag", choices=(*PROFILES, "bench"), help="完整点阵快照、分档持续读取或逐档测量")
+    ap.add_argument("--streams", help="诊断流，逗号分隔：imu,tof,enc,health（含看门狗）；默认全部")
     ap.add_argument("--ping", type=int, help="发多少个 PING")
     ap.add_argument("--ping-hz", type=float, default=20.0, help="PING 频率")
     ap.add_argument("--burst", type=int, help="吞吐量测试时长（ms）")
@@ -396,11 +406,23 @@ def main() -> None:
     ap.add_argument("--cmd-test", type=float, metavar="SECONDS", help="命令可靠性测试时长（秒）")
     ap.add_argument("--cmd-hz", type=float, default=10.0, help="命令可靠性测试的命令频率")
     args = ap.parse_args()
-
+    if not math.isfinite(args.seconds) or args.seconds <= 0:
+        ap.error("--seconds 需为有限正数")
+    if args.diag and any(v is not None for v in
+                         (args.ping, args.burst, args.param_get, args.param_set, args.drive, args.cmd_test)):
+        ap.error("--diag 不能和其他命令混用")
+    names = set(s.strip() for s in args.streams.split(",")) if args.streams is not None else set(STREAMS)
+    if args.streams is not None and (not args.diag or not names <= STREAMS.keys()
+                                     or (args.diag == "snapshot" and names != {"tof"})):
+        ap.error("--streams 仅适用于 --diag；允许 imu,tof,enc,health，snapshot 仅允许 tof")
+    mask = STREAMS["tof"] if args.diag == "snapshot" else sum(STREAMS[s] for s in names)
     link = Link(open_port(args.port, RADIO_BAUD))
     t0 = time.monotonic()
+    success = True
     try:
-        if args.ping:
+        if args.diag:
+            success = run_diagnostics(link, args.diag, mask, args.seconds)
+        elif args.ping:
             ping(link, args.ping, args.ping_hz)
         elif args.burst:
             if not args.cli:
@@ -426,6 +448,8 @@ def main() -> None:
           f"({s.lost_frames / total * 100 if total else 0:.2f}%) crc_err={s.crc_errors} "
           f"skipped={s.skipped_bytes} bad_msg={link.bad} in {dt:.1f}s; by type "
           + " ".join(f"{nm.FORMATS[k][0]}={v}" for k, v in sorted(link.counts.items())))
+    if not success:
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@
 #define PARAMS_SECTOR_B (W25Q16_SIZE - W25Q16_SECTOR)
 
 /**
- * 参数定义（nrf-link.md §4）。只读的三项是链路常量，放进表里只为了 PARAM_GET 能读；
+ * 参数定义（nrf-link.md §4）。只读项是链路常量，放进表里供 PARAM_GET 读取；
  * 速度环三项先保存，速度环接入固件（ctrl 任务）后由它读取；默认值见速度环仿真 tests/test_speed_sim.c。
  */
 static const param_def_t defs[] = {
@@ -25,6 +25,7 @@ static const param_def_t defs[] = {
     {PARAM_NRF_CHANNEL, "nrf_channel", TELEMETRY_CHANNEL, TELEMETRY_CHANNEL, TELEMETRY_CHANNEL, false},
     {PARAM_NRF_PA_LEVEL, "nrf_pa_level", TELEMETRY_PA_LEVEL, TELEMETRY_PA_LEVEL, TELEMETRY_PA_LEVEL, false},
     {PARAM_NRF_RETRIES, "nrf_retries", TELEMETRY_DEFAULT_RETRIES, 0, 15, true},
+    {PARAM_DIAG_VERSION, "diag_version", 4, 4, 4, false}, // nrf-link.md §3.1：v0.4 的能力编号
     // 速度环默认增益来自仿真（tests/test_speed_sim.c）：kp 10 ‰/rpm、ki 160 ‰/(rpm·s)、kff 1/0.355 ‰/rpm
     {PARAM_SPD_KP, "spd_kp_x1000", 10000, 0, 1000000, true},
     {PARAM_SPD_KI, "spd_ki_x1000", 160000, 0, 1000000, true},

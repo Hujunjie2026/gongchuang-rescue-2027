@@ -42,6 +42,8 @@ fw_add_test(test_maix_msg test_maix_msg.c vec_util.c ${FW_DIR}/protocol/maix_msg
 fw_add_test(test_time_sync test_time_sync.c ${FW_DIR}/protocol/time_sync.c)
 fw_add_test(test_match_lock test_match_lock.c ${FW_DIR}/safety/match_lock.c)
 fw_add_test(test_nrf_msg test_nrf_msg.c vec_util.c ${FW_DIR}/protocol/nrf_msg.c ${FW_DIR}/safety/match_lock.c)
+fw_add_test(test_nrf_diag test_nrf_diag.c ${FW_DIR}/app/nrf_diag.c)
+target_include_directories(test_nrf_diag PRIVATE ${FW_DIR}/app ${FW_DIR}/bsp)
 fw_add_test(test_bmi323_calc test_bmi323_calc.c ${FW_DIR}/devices/bmi323_calc.c)
 fw_add_test(test_sen0628_calc test_sen0628_calc.c ${FW_DIR}/devices/sen0628_calc.c)
 fw_add_test(test_run_stats test_run_stats.c ${FW_DIR}/estimation/run_stats.c)

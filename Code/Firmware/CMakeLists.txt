@@ -49,6 +49,7 @@ set(FW_USER_SOURCES
     app/heartbeat.c
     app/i2c_cmd.c
     app/nrf_cmd.c
+    app/nrf_diag.c
     app/params.c
     app/safety_task.c
     app/selftest.c

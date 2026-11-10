@@ -13,6 +13,7 @@
 #include "cmsis_os.h"
 #include "main.h"
 #include "nrf24.h"
+#include "nrf_diag.h"
 #include "nrf_msg.h"
 #include "params.h"
 #include "safety_task.h"
@@ -44,6 +45,9 @@
 #define TLM_OFF_WAIT_MS 500u
 /** 1 ms = 1000 µs */
 #define US_PER_MS 1000u
+/** 订阅时每轮最多发一个诊断包，中间留 2 ms 收上行；发送失败后让出 20 ms。 */
+#define DIAG_POLL_MS 2u
+#define DIAG_BACKOFF_MS 20u
 
 // PARAM_VALUE.status 直接用 params_set 的结果：两边的数值必须一致（nrf-link.md §4）
 _Static_assert(PARAMS_OK == NRF_PARAM_OK && PARAMS_UNKNOWN == NRF_PARAM_UNKNOWN &&
@@ -87,6 +91,22 @@ static volatile uint8_t retries_req = RETRIES_NO_REQ;
 /** 任务私有：命令去重状态、静默窗口结束时刻（系统节拍） */
 static nrf_dedup_t dedup;
 static uint32_t quiet_until;
+
+/**
+ * @brief 计算状态包到期 tick：避开上行重试，但静默顺延不超过既有上限。
+ * @param scheduled 原定状态包发送时刻（32 位系统毫秒 tick，可回绕）。
+ * @return 状态包发送时刻（同一时间基准）；仅由 telemetry 任务调用。
+ */
+static uint32_t state_due(uint32_t scheduled)
+{
+    // 比较相对差值，在 32 位 tick 回绕处也维持相同的静默窗口。
+    int32_t delay = (int32_t)(quiet_until - scheduled);
+    if (delay <= 0)
+    {
+        return scheduled;
+    }
+    return scheduled + ((uint32_t)delay < TLM_QUIET_MAX_DEFER_MS ? (uint32_t)delay : TLM_QUIET_MAX_DEFER_MS);
+}
 
 static const osThreadAttr_t tlm_attr = {
     .name = "telemetry",
@@ -212,6 +232,13 @@ static void on_frame(uint8_t msg_id, uint8_t seq, const uint8_t *payload, size_t
             out.u.param_value = (nrf_param_value_t){cmd_seq, in.u.param_set.id, (uint8_t)r, known ? v : 0};
             break;
         }
+        case NRF_MSG_DIAG_SUB:
+            // 订阅只改变调试数据的读取方式；闸门和命令去重均已在前面执行。
+            out.id = NRF_MSG_CMD_ACK;
+            out.u.cmd_ack = (nrf_cmd_ack_t){cmd_seq, in.id,
+                nrf_diag_configure(in.u.diag_sub.mask, in.u.diag_sub.profile, osKernelGetTickCount())
+                      ? NRF_ACK_OK : NRF_ACK_OUT_OF_RANGE};
+            break;
         case NRF_MSG_CMD_DRIVE:
         case NRF_MSG_CMD_SERVO:
         case NRF_MSG_CMD_MODE:
@@ -358,6 +385,7 @@ static void telemetry_task(void *argument)
 
     bool active = false;
     uint32_t next_tlm = osKernelGetTickCount();
+    uint32_t next_diag = next_tlm;
     for (;;)
     {
         // 每轮向 safety 任务报到（一轮最长约 50 ms + 一次发送 30 ms）
@@ -376,6 +404,7 @@ static void telemetry_task(void *argument)
         // 链路关闭：交出射频所有权（CE 低、待机）后空转，等重新打开
         if (!enabled)
         {
+            nrf_diag_reset();
             if (active)
             {
                 nrf24_release();
@@ -413,6 +442,7 @@ static void telemetry_task(void *argument)
             maix_rx_init(&prx);
             nrf_dedup_init(&dedup);
             active = true;
+            nrf_diag_reset();
             next_tlm = osKernelGetTickCount();
             quiet_until = next_tlm;
         }
@@ -435,15 +465,26 @@ static void telemetry_task(void *argument)
 
         // 下一次发遥测的时刻：到点且不在静默窗口里（静默期间遥测顺延，不补发）；
         // 顺延最多 TLM_QUIET_MAX_DEFER_MS，PC 连续发命令时遥测也不会断（每 50 + 200 ms 至少一包）
-        uint32_t quiet_end = quiet_until;
-        if ((int32_t)(quiet_end - (next_tlm + TLM_QUIET_MAX_DEFER_MS)) > 0)
+        uint32_t before_wait = osKernelGetTickCount();
+        // 过期的截止时间不再保留：无人发送命令数周后，旧 tick 也不会被错当成未来。
+        if ((int32_t)(before_wait - quiet_until) >= 0)
         {
-            quiet_end = next_tlm + TLM_QUIET_MAX_DEFER_MS;
+            quiet_until = before_wait;
         }
-        uint32_t due = ((int32_t)(quiet_end - next_tlm) > 0) ? quiet_end : next_tlm;
+        uint32_t due = state_due(next_tlm);
 
         // 等 IRQ（收到包）或到发遥测的时刻；超时后也取一次 FIFO，IRQ 漏了也不会丢包
-        int32_t wait = (int32_t)(due - osKernelGetTickCount());
+        int32_t wait = (int32_t)(due - before_wait);
+        // 平时仍按原来的状态周期休眠；只有订阅生效时缩短等待，绝不连续灌满发射 FIFO。
+        if (!nrf_diag_active(before_wait))
+        {
+            // 即使本轮总是恰好发状态包，也刷新空闲基准，避免 32 位时间半周期歧义。
+            next_diag = before_wait;
+        }
+        else if (wait > (int32_t)DIAG_POLL_MS)
+        {
+            wait = DIAG_POLL_MS;
+        }
         if (wait > 0)
         {
             (void)nrf24_wait_irq((uint32_t)wait);
@@ -464,6 +505,8 @@ static void telemetry_task(void *argument)
 
         // 到点且不在静默窗口里就发一包遥测；落后超过一个周期（静默顺延、吞吐量测试）就从现在重新排，不补发
         uint32_t now = osKernelGetTickCount();
+        // drain_rx 可能刚收到新命令；按最新静默窗口重算，但仍保留原有最大顺延。
+        due = state_due(next_tlm);
         if ((int32_t)(now - due) >= 0)
         {
             send_telemetry();
@@ -471,6 +514,17 @@ static void telemetry_task(void *argument)
             if ((int32_t)(now - next_tlm) >= 0)
             {
                 next_tlm = now + TLM_PERIOD_MS;
+            }
+        }
+        else if (safety_mode() == MODE_DEBUG && nrf_diag_active(now) &&
+                 (int32_t)(now - quiet_until) >= 0 && (int32_t)(now - next_diag) >= 0)
+        {
+            // 每次回到循环先收上行；点阵行低于状态包优先级，拥塞时不补发过时数据。
+            nrf_msg_t msg;
+            if (nrf_diag_next(now, &msg) && safety_mode() == MODE_DEBUG)
+            {
+                bool ok = send_msg(&msg);
+                next_diag = osKernelGetTickCount() + (ok ? DIAG_POLL_MS : DIAG_BACKOFF_MS);
             }
         }
         publish_stats();

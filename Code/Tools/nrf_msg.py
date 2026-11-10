@@ -1,6 +1,6 @@
 """nRF 链路（PC ⇄ 车）的消息层：各消息 payload 的打包与解包（与固件 Code/Firmware/protocol/nrf_msg.c 同一规格）。
 
-依据：Docs/protocols/nrf-link.md v0.3 §3（编号与字段表，小端）、§5（命令序号、应答与去重）。两端共用金标准向量
+依据：Docs/protocols/nrf-link.md v0.4 §3（编号与字段表，小端）、§5（命令序号、应答与去重）。两端共用金标准向量
 Code/Firmware/protocol/vectors/nrf_msgs.txt（gen_nrf_vectors.py 按字段表独立生成）。
 帧层与 MaixCAM2 链路相同，用 Code/Vision/link/maix_link.py（AA 55 ver id seq len crc16）。
 """
@@ -13,11 +13,17 @@ import struct
 TLM_STATE = 0x10
 PARAM_VALUE = 0x14
 CMD_ACK = 0x15
+TLM_IMU = 0x16
+TLM_TOF_ROW = 0x17
+TLM_ENCODER = 0x18
+TLM_HEALTH = 0x19
+TLM_WDG = 0x1A
 PARAM_GET = 0x20
 CMD_DRIVE = 0x21
 CMD_SERVO = 0x22
 CMD_MODE = 0x23
 PARAM_SET = 0x24
+DIAG_SUB = 0x25
 PING = 0x30
 PONG = 0x31
 TEST_BURST = 0x32
@@ -28,6 +34,12 @@ FORMATS: dict[int, tuple[str, str, int]] = {
     TLM_STATE: ("TLM_STATE", "<IBIBHHHHHH", 0),
     PARAM_VALUE: ("PARAM_VALUE", "<HHBi", 0),  # seq id status value
     CMD_ACK: ("CMD_ACK", "<HBB", 0),           # seq msg_id status
+    TLM_IMU: ("TLM_IMU", "<I3h3i", 0),       # 采样时刻 µs、三轴 mg、三轴 mdps
+    TLM_TOF_ROW: ("TLM_TOF_ROW", "<IB8H", 0), # 传感器原始帧号、行号、八个 mm
+    TLM_ENCODER: ("TLM_ENCODER", "<Iii", 0),  # 采样时刻 µs、电机 A 和 B 的累计 counts
+    TLM_HEALTH: ("TLM_HEALTH", "<IBIIHH", 0), # ms、在线位、两路错误数与数据年龄
+    TLM_WDG: ("TLM_WDG", "<I6H", 0),         # ms、六项报到年龄 ms（0xffff=未监视）
+    DIAG_SUB: ("DIAG_SUB", "<HBB", 0),         # 命令序号、流掩码、档位
     PARAM_GET: ("PARAM_GET", "<HH", 0),        # seq id
     CMD_DRIVE: ("CMD_DRIVE", "<Hhh", 0),       # seq left_mm_s right_mm_s
     CMD_SERVO: ("CMD_SERVO", "<Hh", 0),        # seq angle_cdeg
@@ -43,10 +55,10 @@ IDS: dict[str, int] = {name: mid for mid, (name, _, _) in FORMATS.items()}
 # PARAM_VALUE.status（nrf-link.md §4）
 PARAM_STATUS = {0: "ok", 1: "unknown", 2: "read-only", 3: "not-implemented", 4: "out-of-range"}
 # CMD_ACK.status
-ACK_STATUS = {0: "ok", 3: "not-implemented"}
+ACK_STATUS = {0: "ok", 3: "not-implemented", 4: "out-of-range"}
 # 带命令序号、要等应答的 PC→车 命令，以及各自的应答编号（nrf-link.md §5）
 REPLY_OF = {PARAM_GET: PARAM_VALUE, PARAM_SET: PARAM_VALUE, CMD_DRIVE: CMD_ACK, CMD_SERVO: CMD_ACK,
-            CMD_MODE: CMD_ACK}
+            CMD_MODE: CMD_ACK, DIAG_SUB: CMD_ACK}
 # TLM_STATE.flags 各位
 FLAG_SELFTEST_FAIL = 0x01
 FLAG_VISION_ONLINE = 0x02

@@ -41,6 +41,12 @@ static const struct
     {"TEST_BURST", NRF_MSG_TEST_BURST}, {"PING", NRF_MSG_PING},
     {"PARAM_GET", NRF_MSG_PARAM_GET},   {"PARAM_SET", NRF_MSG_PARAM_SET},
     {"CMD_DRIVE", NRF_MSG_CMD_DRIVE},   {"CMD_SERVO", NRF_MSG_CMD_SERVO},
+    {"DIAG_SUB", NRF_MSG_DIAG_SUB},
+    {"TLM_IMU", NRF_MSG_DIAG_IMU},
+    {"TLM_TOF_ROW", NRF_MSG_DIAG_TOF_ROW},
+    {"TLM_ENCODER", NRF_MSG_DIAG_ENC},
+    {"TLM_HEALTH", NRF_MSG_DIAG_HEALTH},
+    {"TLM_WDG", NRF_MSG_DIAG_WDG},
     {"CMD_MODE", NRF_MSG_CMD_MODE},
 };
 
@@ -56,6 +62,50 @@ static void msg_from_fields(nrf_msg_id_t id, const long long *v, nrf_msg_t *m)
     m->id = (uint8_t)id;
     switch (id)
     {
+        case NRF_MSG_DIAG_WDG:
+            m->u.diag_wdg.t_ms = (uint32_t)v[0];
+            for (size_t j = 0; j < NRF_DIAG_WDG_SLOTS; j++)
+            {
+                m->u.diag_wdg.ages_ms[j] = (uint16_t)v[1 + j];
+            }
+            break;
+        case NRF_MSG_DIAG_HEALTH:
+            m->u.diag_health.t_ms = (uint32_t)v[0];
+            m->u.diag_health.online = (uint8_t)v[1];
+            m->u.diag_health.imu_errors = (uint32_t)v[2];
+            m->u.diag_health.tof_errors = (uint32_t)v[3];
+            m->u.diag_health.imu_age_ms = (uint16_t)v[4];
+            m->u.diag_health.tof_age_ms = (uint16_t)v[5];
+            break;
+        case NRF_MSG_DIAG_ENC:
+            m->u.diag_enc.t_us = (uint32_t)v[0];
+            m->u.diag_enc.count_a = (int32_t)v[1];
+            m->u.diag_enc.count_b = (int32_t)v[2];
+            break;
+        case NRF_MSG_DIAG_TOF_ROW:
+            m->u.diag_tof_row.frame_seq = (uint32_t)v[0];
+            m->u.diag_tof_row.row = (uint8_t)v[1];
+            for (size_t j = 0; j < 8; j++)
+            {
+                m->u.diag_tof_row.mm[j] = (uint16_t)v[2 + j];
+            }
+            break;
+        case NRF_MSG_DIAG_IMU:
+            m->u.diag_imu.t_us = (uint32_t)v[0];
+            for (size_t j = 0; j < 3; j++)
+            {
+                m->u.diag_imu.acc_mg[j] = (int16_t)v[1 + j];
+            }
+            for (size_t j = 0; j < 3; j++)
+            {
+                m->u.diag_imu.gyr_mdps[j] = (int32_t)v[4 + j];
+            }
+            break;
+        case NRF_MSG_DIAG_SUB:
+            m->u.diag_sub.seq = (uint16_t)v[0];
+            m->u.diag_sub.mask = (uint8_t)v[1];
+            m->u.diag_sub.profile = (uint8_t)v[2];
+            break;
         case NRF_MSG_TLM_STATE:
             m->u.tlm_state = (nrf_tlm_state_t){(uint32_t)v[0], (uint8_t)v[1], (uint32_t)v[2],
                                                (uint8_t)v[3], (uint16_t)v[4], (uint16_t)v[5],
@@ -179,6 +229,7 @@ static void test_pack_unpack_match_vectors(void)
         nrf_msg_id_t id;
         if (!lookup(vec[i].name, &id))
         {
+            TEST_ASSERT_EQUAL_STRING("RADIO_PKT", vec[i].name);
             continue;
         }
         nrf_msg_t m;
@@ -190,12 +241,16 @@ static void test_pack_unpack_match_vectors(void)
         TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(vec[i].bytes, buf, len, vec[i].name);
         // 解包：取回的字段打包后仍是同一 payload（字段逐个相等的等价检查）
         nrf_msg_t back;
+        // 所有消息都必须恰好符合向量长度；拒绝输出缓冲不足、截断和多余尾字节。
+        TEST_ASSERT_EQUAL_size_t(0, nrf_msg_pack(&m, buf, len - 1u));
+        TEST_ASSERT_FALSE(nrf_msg_unpack((uint8_t)id, vec[i].bytes, len - 1u, &back));
+        TEST_ASSERT_FALSE(nrf_msg_unpack((uint8_t)id, vec[i].bytes, len + 1u, &back));
         TEST_ASSERT_TRUE_MESSAGE(nrf_msg_unpack((uint8_t)id, vec[i].bytes, vec[i].nbytes, &back),
                                  vec[i].name);
         TEST_ASSERT_EQUAL_MEMORY_MESSAGE(&m.u, &back.u, sizeof m.u, vec[i].name);
         checked++;
     }
-    TEST_ASSERT_EQUAL_INT(13, checked);
+    TEST_ASSERT_EQUAL_INT(19, checked);
 }
 
 /** @brief 向量里的无线包：nrf_pkt_build 拼出同样 32 字节，nrf_pkt_data 取回帧。 */
@@ -293,6 +348,8 @@ static void test_accept_match_mode_drops_control(void)
     TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_CMD_MODE, p, 3, &m));
     TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_PARAM_SET, p, 8, &m));
     TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_PARAM_GET, p, 4, &m));
+    TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_DIAG_SUB, p, 4, &m));
+    TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_DIAG_SUB, p, 1, &m));
     // 长度错的控制消息也是 DENIED（把关在解包之前）；未知编号同样 DENIED
     TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_CMD_DRIVE, p, 3, &m));
     TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, 0x7F, p, 0, &m));
@@ -317,7 +374,7 @@ static void test_cmd_seq_for_every_command(void)
         uint8_t id;
         size_t n;
     } cmds[] = {{NRF_MSG_PARAM_GET, 4}, {NRF_MSG_PARAM_SET, 8}, {NRF_MSG_CMD_DRIVE, 6},
-                {NRF_MSG_CMD_SERVO, 4}, {NRF_MSG_CMD_MODE, 3}};
+                {NRF_MSG_CMD_SERVO, 4}, {NRF_MSG_CMD_MODE, 3}, {NRF_MSG_DIAG_SUB, 4}};
     uint8_t p[8] = {0x34, 0x12, 0, 0, 0, 0, 0, 0};
     nrf_msg_t m;
     uint16_t seq = 0;

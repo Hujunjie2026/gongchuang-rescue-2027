@@ -22,6 +22,18 @@ static size_t msg_len(uint8_t id)
 {
     switch (id)
     {
+        case NRF_MSG_DIAG_SUB:
+            return 4u; // 订阅命令：序号、流掩码、档位
+        case NRF_MSG_DIAG_IMU:
+            return 22u; // 六轴样本：时标 µs、加速度 mg、角速度 mdps
+        case NRF_MSG_DIAG_TOF_ROW:
+            return 21u; // 同次采集的一行：帧序号、行号 0..7、距离 mm
+        case NRF_MSG_DIAG_ENC:
+            return 12u; // 只读编码器快照：时标 µs、A/B 通道累计计数
+        case NRF_MSG_DIAG_HEALTH:
+            return 17u; // 传感器健康：时标 ms、在线位、错误累计、样本年龄 ms
+        case NRF_MSG_DIAG_WDG:
+            return 16u; // 任务健康：时标 ms、按枚举顺序的任务年龄 ms
         case NRF_MSG_TLM_STATE:
             return 22u; // u32 t_ms, u8 mode, u32 match_ms, u8 flags, u16 ×6
         case NRF_MSG_PARAM_VALUE:
@@ -104,6 +116,56 @@ size_t nrf_msg_pack(const nrf_msg_t *m, uint8_t *out, size_t cap)
     // 按字段表顺序逐个写入（偏移见各分支注释）
     switch (m->id)
     {
+        case NRF_MSG_DIAG_WDG:
+            // 编码任务健康：时标 ms、按枚举顺序的任务年龄 ms，逐字段写入以排除 C 结构体对齐填充。
+            put_u32(&out[0], m->u.diag_wdg.t_ms);
+            for (size_t j = 0; j < NRF_DIAG_WDG_SLOTS; j++)
+            {
+                put_u16(&out[4 + 2u * j], m->u.diag_wdg.ages_ms[j]);
+            }
+            break;
+        case NRF_MSG_DIAG_HEALTH:
+            // 编码传感器健康：时标 ms、在线位、错误累计、样本年龄 ms，逐字段写入以排除 C 结构体对齐填充。
+            put_u32(&out[0], m->u.diag_health.t_ms);
+            out[4] = m->u.diag_health.online;
+            put_u32(&out[5], m->u.diag_health.imu_errors);
+            put_u32(&out[9], m->u.diag_health.tof_errors);
+            put_u16(&out[13], m->u.diag_health.imu_age_ms);
+            put_u16(&out[15], m->u.diag_health.tof_age_ms);
+            break;
+        case NRF_MSG_DIAG_ENC:
+            // 编码只读编码器快照：时标 µs、A/B 通道累计计数，逐字段写入以排除 C 结构体对齐填充。
+            put_u32(&out[0], m->u.diag_enc.t_us);
+            put_u32(&out[4], (uint32_t)m->u.diag_enc.count_a);
+            put_u32(&out[8], (uint32_t)m->u.diag_enc.count_b);
+            break;
+        case NRF_MSG_DIAG_TOF_ROW:
+            // 编码同次采集的一行：帧序号、行号 0..7、距离 mm，逐字段写入以排除 C 结构体对齐填充。
+            put_u32(&out[0], m->u.diag_tof_row.frame_seq);
+            out[4] = m->u.diag_tof_row.row;
+            for (size_t j = 0; j < 8; j++)
+            {
+                put_u16(&out[5 + 2u * j], m->u.diag_tof_row.mm[j]);
+            }
+            break;
+        case NRF_MSG_DIAG_IMU:
+            // 编码六轴样本：时标 µs、加速度 mg、角速度 mdps，逐字段写入以排除 C 结构体对齐填充。
+            put_u32(&out[0], m->u.diag_imu.t_us);
+            for (size_t j = 0; j < 3; j++)
+            {
+                put_u16(&out[4 + 2u * j], (uint16_t)m->u.diag_imu.acc_mg[j]);
+            }
+            for (size_t j = 0; j < 3; j++)
+            {
+                put_u32(&out[10 + 4u * j], (uint32_t)m->u.diag_imu.gyr_mdps[j]);
+            }
+            break;
+        case NRF_MSG_DIAG_SUB:
+            // 编码订阅命令：序号、流掩码、档位，逐字段写入以排除 C 结构体对齐填充。
+            put_u16(&out[0], m->u.diag_sub.seq);
+            out[2] = m->u.diag_sub.mask;
+            out[3] = m->u.diag_sub.profile;
+            break;
         case NRF_MSG_TLM_STATE:
         {
             const nrf_tlm_state_t *s = &m->u.tlm_state;
@@ -183,6 +245,56 @@ bool nrf_msg_unpack(uint8_t id, const uint8_t *p, size_t n, nrf_msg_t *out)
     out->id = id;
     switch (id)
     {
+        case NRF_MSG_DIAG_WDG:
+            // 解码任务健康：时标 ms、按枚举顺序的任务年龄 ms，带符号字段按补码恢复。
+            out->u.diag_wdg.t_ms = get_u32(&p[0]);
+            for (size_t j = 0; j < NRF_DIAG_WDG_SLOTS; j++)
+            {
+                out->u.diag_wdg.ages_ms[j] = get_u16(&p[4 + 2u * j]);
+            }
+            break;
+        case NRF_MSG_DIAG_HEALTH:
+            // 解码传感器健康：时标 ms、在线位、错误累计、样本年龄 ms，带符号字段按补码恢复。
+            out->u.diag_health.t_ms = get_u32(&p[0]);
+            out->u.diag_health.online = p[4];
+            out->u.diag_health.imu_errors = get_u32(&p[5]);
+            out->u.diag_health.tof_errors = get_u32(&p[9]);
+            out->u.diag_health.imu_age_ms = get_u16(&p[13]);
+            out->u.diag_health.tof_age_ms = get_u16(&p[15]);
+            break;
+        case NRF_MSG_DIAG_ENC:
+            // 解码只读编码器快照：时标 µs、A/B 通道累计计数，带符号字段按补码恢复。
+            out->u.diag_enc.t_us = get_u32(&p[0]);
+            out->u.diag_enc.count_a = (int32_t)get_u32(&p[4]);
+            out->u.diag_enc.count_b = (int32_t)get_u32(&p[8]);
+            break;
+        case NRF_MSG_DIAG_TOF_ROW:
+            // 解码同次采集的一行：帧序号、行号 0..7、距离 mm，带符号字段按补码恢复。
+            out->u.diag_tof_row.frame_seq = get_u32(&p[0]);
+            out->u.diag_tof_row.row = p[4];
+            for (size_t j = 0; j < 8; j++)
+            {
+                out->u.diag_tof_row.mm[j] = get_u16(&p[5 + 2u * j]);
+            }
+            break;
+        case NRF_MSG_DIAG_IMU:
+            // 解码六轴样本：时标 µs、加速度 mg、角速度 mdps，带符号字段按补码恢复。
+            out->u.diag_imu.t_us = get_u32(&p[0]);
+            for (size_t j = 0; j < 3; j++)
+            {
+                out->u.diag_imu.acc_mg[j] = (int16_t)get_u16(&p[4 + 2u * j]);
+            }
+            for (size_t j = 0; j < 3; j++)
+            {
+                out->u.diag_imu.gyr_mdps[j] = (int32_t)get_u32(&p[10 + 4u * j]);
+            }
+            break;
+        case NRF_MSG_DIAG_SUB:
+            // 解码订阅命令：序号、流掩码、档位，带符号字段按补码恢复。
+            out->u.diag_sub.seq = get_u16(&p[0]);
+            out->u.diag_sub.mask = p[2];
+            out->u.diag_sub.profile = p[3];
+            break;
         case NRF_MSG_TLM_STATE:
         {
             nrf_tlm_state_t *s = &out->u.tlm_state;
@@ -260,6 +372,7 @@ nrf_rx_verdict_t nrf_msg_accept(run_mode_t mode, uint8_t id, const uint8_t *p, s
     // 第 2 步：只认 PC→车方向的编号；车→PC 的编号从 PC 发来就是异常
     switch (id)
     {
+        case NRF_MSG_DIAG_SUB:
         case NRF_MSG_PING:
         case NRF_MSG_PARAM_GET:
         case NRF_MSG_PARAM_SET:
@@ -279,6 +392,9 @@ bool nrf_msg_cmd_seq(const nrf_msg_t *m, uint16_t *seq)
     // 每种命令的序号都在 payload 最前面，但在结构体里是不同的成员，逐个取
     switch (m->id)
     {
+        case NRF_MSG_DIAG_SUB:
+            *seq = m->u.diag_sub.seq;
+            return true;
         case NRF_MSG_PARAM_GET:
             *seq = m->u.param_get.seq;
             return true;

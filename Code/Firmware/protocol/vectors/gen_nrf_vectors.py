@@ -31,6 +31,12 @@ MSGS: list[tuple[str, str, tuple[int, ...], int]] = [
     ("CMD_DRIVE", "<Hhh", (65535, 300, -300), 0),
     ("CMD_SERVO", "<Hh", (0, -4500), 0),
     ("CMD_MODE", "<HB", (7, 2), 0),
+    ("DIAG_SUB", "<HBB", (65535, 2, 4), 0),
+    ("TLM_WDG", "<I6H", (678, 0, 20, 2, 255, 65534, 65535), 0),
+    ("TLM_HEALTH", "<IBIIHH", (12345, 3, 4000000000, 9, 65534, 65535), 0),
+    ("TLM_ENCODER", "<Iii", (0xFFFFFFFE, -2147483648, 2147483647), 0),
+    ("TLM_TOF_ROW", "<IB8H", (246, 7, 0, 1, 16, 256, 1000, 2000, 4000, 65535), 0),
+    ("TLM_IMU", "<I3h3i", (0xFEDCBA98, -8000, 0, 8000, -1000000, 76543, 1000000), 0),
 ]
 
 # 无线包示例：CMD_ACK(seq=513, msg_id=0x21, status=3) 用帧层（同 MaixCAM2 链路：AA 55 ver id seq len16 payload crc16）

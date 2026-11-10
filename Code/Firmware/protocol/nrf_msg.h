@@ -49,6 +49,12 @@ typedef enum
     NRF_MSG_PARAM_SET = 0x24,   /**< PC→车：写一个参数（仅调试模式；本批只应答「未实现」） */
     NRF_MSG_PING = 0x30,        /**< PC→车：测往返时间，任何模式都应答 */
     NRF_MSG_PONG = 0x31,        /**< 车→PC：对 PING 的应答 */
+    NRF_MSG_DIAG_SUB = 0x25, /**< 订阅命令：序号、流掩码、档位 */
+    NRF_MSG_DIAG_IMU = 0x16, /**< 六轴样本：时标 µs、加速度 mg、角速度 mdps */
+    NRF_MSG_DIAG_TOF_ROW = 0x17, /**< 同次采集的一行：帧序号、行号 0..7、距离 mm */
+    NRF_MSG_DIAG_ENC = 0x18, /**< 只读编码器快照：时标 µs、A/B 通道累计计数 */
+    NRF_MSG_DIAG_HEALTH = 0x19, /**< 传感器健康：时标 ms、在线位、错误累计、样本年龄 ms */
+    NRF_MSG_DIAG_WDG = 0x1a, /**< 任务健康：时标 ms、按枚举顺序的任务年龄 ms */
     NRF_MSG_TEST_BURST = 0x32,  /**< 车→PC：吞吐量测试用的满长帧（`nrf burst` 命令触发，仅调试模式） */
 } nrf_msg_id_t;
 
@@ -69,6 +75,7 @@ typedef enum
 
 /** CMD_ACK.status 取值 */
 #define NRF_ACK_OK 0u             /**< 已执行 */
+#define NRF_ACK_OUT_OF_RANGE 4u   /**< 诊断掩码或档位无效；订阅未改变 */
 #define NRF_ACK_NOT_IMPL 3u       /**< 已收到并计数，但本批没有接执行器（CMD_DRIVE / SERVO / MODE） */
 
 /** TLM_STATE（0x10），22 字节，正好一包（v0.3：并入 vbat_mv / v5_mv，加 cmd_exec） */
@@ -162,6 +169,59 @@ typedef struct
     uint32_t mcu_us; /**< 发出时刻 */
 } nrf_test_burst_t;
 
+/** 订阅命令：序号、流掩码、档位；线长 4 字节，布局由编解码器显式决定。 */
+typedef struct
+{
+    uint16_t seq; /**< PC 命令序号 */
+    uint8_t mask; /**< 数据流掩码 */
+    uint8_t profile; /**< 采样档位 */
+} nrf_diag_sub_t;
+
+/** 六轴样本：时标 µs、加速度 mg、角速度 mdps；线长 22 字节，布局由编解码器显式决定。 */
+typedef struct
+{
+    uint32_t t_us; /**< 采样时刻（µs） */
+    int16_t acc_mg[3]; /**< XYZ 加速度（mg） */
+    int32_t gyr_mdps[3]; /**< XYZ 角速度（mdps） */
+} nrf_diag_imu_t;
+
+/** 同次采集的一行：帧序号、行号 0..7、距离 mm；线长 21 字节，布局由编解码器显式决定。 */
+typedef struct
+{
+    uint32_t frame_seq; /**< 8×8 原始帧序号 */
+    uint8_t row; /**< 行号 0..7 */
+    uint16_t mm[8]; /**< 该行八个原始距离（mm） */
+} nrf_diag_tof_row_t;
+
+/** 只读编码器快照：时标 µs、A/B 通道累计计数；线长 12 字节，布局由编解码器显式决定。 */
+typedef struct
+{
+    uint32_t t_us; /**< 采样时刻（µs） */
+    int32_t count_a; /**< 电机 A 通道累计脉冲数 */
+    int32_t count_b; /**< 电机 B 通道累计脉冲数 */
+} nrf_diag_enc_t;
+
+/** 传感器健康：时标 ms、在线位、错误累计、样本年龄 ms；线长 17 字节，布局由编解码器显式决定。 */
+typedef struct
+{
+    uint32_t t_ms; /**< 诊断时刻（ms） */
+    uint8_t online; /**< bit0 IMU、bit1 ToF 在线 */
+    uint32_t imu_errors; /**< IMU 读取错误次数 */
+    uint32_t tof_errors; /**< ToF 读取错误次数 */
+    uint16_t imu_age_ms; /**< IMU 样本年龄（ms）；65535 离线/无样本，其他值最多 65534 */
+    uint16_t tof_age_ms; /**< ToF 样本年龄（ms）；65535 离线/无样本，其他值最多 65534 */
+} nrf_diag_health_t;
+
+/** v0.4 任务年龄数组长度；与板端 WDG_TASK_COUNT 做静态核对。 */
+#define NRF_DIAG_WDG_SLOTS 6u
+
+/** 任务健康：时标 ms、按枚举顺序的任务年龄 ms；线长 16 字节，布局由编解码器显式决定。 */
+typedef struct
+{
+    uint32_t t_ms; /**< 诊断时刻（ms） */
+    uint16_t ages_ms[NRF_DIAG_WDG_SLOTS]; /**< 任务年龄（ms），65535 未监视；监视中最多 65534 */
+} nrf_diag_wdg_t;
+
 /** 一条消息：编号 + 内容 */
 typedef struct
 {
@@ -178,6 +238,12 @@ typedef struct
         nrf_cmd_drive_t cmd_drive;
         nrf_cmd_servo_t cmd_servo;
         nrf_cmd_mode_t cmd_mode;
+        nrf_diag_sub_t diag_sub;
+        nrf_diag_imu_t diag_imu;
+        nrf_diag_tof_row_t diag_tof_row;
+        nrf_diag_enc_t diag_enc;
+        nrf_diag_health_t diag_health;
+        nrf_diag_wdg_t diag_wdg;
         nrf_test_burst_t test_burst;
     } u;
 } nrf_msg_t;

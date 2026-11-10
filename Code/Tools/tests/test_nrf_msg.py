@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import struct
 import sys
 from pathlib import Path
 
@@ -45,9 +46,10 @@ def test_pack_and_unpack_match_vector(name: str, fields: list[int], payload: byt
 
 
 def test_vector_count() -> None:
-    """向量文件里 13 条消息 + 1 条无线包，防止文件被截断后测试悄悄变少。"""
+    """19 条消息覆盖所有编号，加 1 条整包；防止截断或重复掩盖测试缺失。"""
     v = load()
-    assert len(v) == 14
+    assert len(v) == 20
+    assert {name for name, _, _ in v[:-1]} == set(nm.IDS)
     assert v[-1][0] == "RADIO_PKT"
 
 
@@ -71,6 +73,11 @@ def test_unpack_rejects_wrong_length() -> None:
 
 def test_every_car_message_fits_one_packet() -> None:
     """车发出的每种消息加上 9 字节帧开销都不超过 31 字节（一帧一包，丢一包只丢一帧）。"""
-    for mid in (nm.TLM_STATE, nm.CMD_ACK, nm.PARAM_VALUE, nm.PONG, nm.TEST_BURST):
-        _, fmt, pad = nm.FORMATS[mid]
-        assert len(nm.pack(mid, *([0] * len(fmt[1:])))) + 9 <= nm.PKT_DATA_MAX
+    for _, fmt, pad in nm.FORMATS.values():
+        assert struct.calcsize(fmt) + pad + 9 <= nm.PKT_DATA_MAX
+
+
+def test_diag_imu_has_no_lost_precision() -> None:
+    """22 字节载荷必须保留超出 int16 范围的角速度（mdps）和负加速度（mg）。"""
+    wire = bytes.fromhex("78563412 18fc 0000 e803 c0bdf0ff 00000000 40420f00")
+    assert nm.unpack(nm.TLM_IMU, wire) == (0x12345678, -1000, 0, 1000, -1000000, 0, 1000000)

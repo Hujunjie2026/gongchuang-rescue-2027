@@ -37,6 +37,12 @@ void encoder_init(void);
  */
 int32_t encoder_read_delta(motor_id_t id);
 
+/** @brief 同时读取两路累计计数，不移动 encoder_read_delta 的读取位置。
+ * @param counts 非空；按 MOTOR_A、MOTOR_B 顺序输出 32 位可回绕计数，单位为四倍频脉冲。
+ * 仅在任务里调用；短暂屏蔽中断以保证两路来自同一 1 ms 更新周期。
+ */
+void encoder_get_totals(int32_t counts[MOTOR_COUNT]);
+
 /**
  * @brief 1 ms 节拍：读两路 16 位计数器，把增量累加到 32 位总数。
  *
