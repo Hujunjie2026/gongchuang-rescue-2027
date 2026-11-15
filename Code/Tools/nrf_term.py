@@ -4,7 +4,7 @@
 31 字节一包发给车；两个方向都用与 MaixCAM2 链路相同的帧层（Code/Vision/link/maix_link.py），消息层见 nrf_msg.py。
 
 功能：
-- 默认：每秒打印一行最新的 TLM_STATE（含电池电压）和收帧速率，结束时打印帧层统计（按 seq 统计丢帧）。
+- 默认：每秒打印主控状态、HWT101 航向/角速度和收帧速率；过期航向不显示，结束时按 seq 统计丢帧。
 - ``--diag snapshot|low|mid|high|bench``：单帧点阵、持续只读诊断或逐档实测；持续模式每 1.5 秒续租。
 - ``--ping N``：以 ``--ping-hz`` 发 N 个 PING，统计往返时间和丢失。
 - ``--burst MS --cli COMx``：经主控命令行发 ``nrf burst MS``，统计收到的 TEST_BURST 帧，算吞吐量和丢帧。
@@ -49,6 +49,7 @@ from maix_link import SEQ_MOD, FrameRx, encode_frame  # noqa: E402
 
 # 收发器串口波特率（AT? 回读 115200）和主控命令行波特率
 RADIO_BAUD = 115200
+HWT_STALE_S = 0.5  # 主动遥测 20 Hz，连续十个周期没有新样本就不再显示旧航向
 CLI_BAUD = 115200
 # 读串口的超时（秒）
 READ_TIMEOUT_S = 0.01
@@ -91,6 +92,7 @@ class Link:
         self.lock = threading.Lock()
         self.counts: Counter[int] = Counter()
         self.latest: dict[int, tuple[int, ...]] = {}
+        self.hwt_received_s: float | None = None  # PC 单调时钟，不与主控毫秒计数直接相减
         self.diagnostics: Diagnostics | None = None
         self.pongs: dict[int, int] = {}      # PING seq → RTT µs
         self.burst_idx: list[int] = []       # 收到的 TEST_BURST idx
@@ -129,6 +131,11 @@ class Link:
             self.bad += 1
             return
         self.counts[msg_id] += 1
+        if msg_id == nm.TLM_HWT101:
+            # 只有主控样本时标推进才刷新本地接收时间，重复帧不能让旧航向一直显示。
+            prior = self.latest.get(msg_id)
+            if prior is None or prior[0] != fields[0]:
+                self.hwt_received_s = time.monotonic()
         self.latest[msg_id] = fields
         if self.diagnostics is not None:
             self.diagnostics.feed(msg_id, fields, time.monotonic())
@@ -215,6 +222,17 @@ def fmt_state(f: tuple[int, ...]) -> str:
             f"car_rx={rx_frames} denied={rx_denied} car_tx_fail={tx_fail} cmd_exec={cmd_exec}")
 
 
+def fmt_hwt101(sample: tuple[int, ...] | None, received_s: float | None, now_s: float) -> str:
+    """按 PC 单调秒数判定新鲜度；没有新样本时隐藏上次读数，返回一段终端文字。"""
+    if sample is None or received_s is None:
+        return "HWT101 unavailable"
+    if now_s - received_s >= HWT_STALE_S:
+        return "HWT101 stale"
+    # 协议的 cdeg、mdps 转为角度和度/秒；sample_ms 保留原始主控时标。
+    ms, yaw, wz = sample
+    return f"HWT101 yaw={yaw / 100:.2f}deg wz={wz / 1000:.3f}deg/s sample_ms={ms}"
+
+
 def monitor(link: Link, seconds: float) -> None:
     """每秒打印一行最新遥测。
 
@@ -228,11 +246,12 @@ def monitor(link: Link, seconds: float) -> None:
         time.sleep(1.0)
         with link.lock:
             st = link.latest.get(nm.TLM_STATE)
+            hwt = fmt_hwt101(link.latest.get(nm.TLM_HWT101), link.hwt_received_s, time.monotonic())
             cur = Counter(link.counts)
         rate = cur[nm.TLM_STATE] - last[nm.TLM_STATE]
         last = cur
         s = fmt_state(st) if st else "no TLM_STATE yet"
-        print(f"[{rate:2d} Hz] {s}")
+        print(f"[{rate:2d} Hz] {s} | {hwt}")
 
 
 def ping(link: Link, n: int, hz: float) -> None:

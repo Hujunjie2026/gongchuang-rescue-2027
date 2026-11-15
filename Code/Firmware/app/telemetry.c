@@ -11,6 +11,7 @@
 
 #include "battery.h"
 #include "cmsis_os.h"
+#include "hwt101.h"
 #include "main.h"
 #include "nrf24.h"
 #include "nrf_diag.h"
@@ -285,10 +286,11 @@ static void drain_rx(void)
 
 /**
  * @brief 发一包遥测 TLM_STATE（v0.3 起电压也在里面）。
+ * @return 状态包收到射频 ACK 时为真；失败时本轮不再发送附加航向包。
  *
  * 只在本任务里调用。
  */
-static void send_telemetry(void)
+static bool send_telemetry(void)
 {
     nrf_msg_t m;
     memset(&m, 0, sizeof m);
@@ -321,7 +323,28 @@ static void send_telemetry(void)
         .v5_mv = 0u, // 5 V 还没有测量通道，填 0（nrf-link.md §3）
         .cmd_exec = (uint16_t)st.cmd_exec,
     };
-    (void)send_msg(&m);
+    return send_msg(&m);
+}
+
+/**
+ * @brief 从驱动取最新有效航向，只下行；调试、比赛均可用，不需要电脑向车发命令。
+ * @note 只在 telemetry 任务持有射频时调用，每个状态周期最多尝试一帧，不补发历史数据。
+ */
+static void send_heading(void)
+{
+    static uint32_t last_sample_ms;
+    static bool have_sent;
+    nrf_msg_t m = {.id = NRF_MSG_TLM_HWT101};
+    nrf_hwt101_t *h = &m.u.hwt101;
+
+    // 两类传感器读数都新鲜才发送；同一次采样不重复占用信道。
+    if (hwt101_latest(&h->sample_ms, &h->yaw_cdeg, &h->wz_mdps) &&
+        (!have_sent || h->sample_ms != last_sample_ms))
+    {
+        last_sample_ms = h->sample_ms;
+        have_sent = true;
+        (void)send_msg(&m);
+    }
 }
 
 /**
@@ -509,7 +532,16 @@ static void telemetry_task(void *argument)
         due = state_due(next_tlm);
         if ((int32_t)(now - due) >= 0)
         {
-            send_telemetry();
+            bool state_ok = send_telemetry();
+            // 状态包优先；两次发射之间先处理待收上行，尊重刚收到命令的静默窗口。
+            if (state_ok)
+            {
+                drain_rx();
+                if ((int32_t)(osKernelGetTickCount() - quiet_until) >= 0)
+                {
+                    send_heading();
+                }
+            }
             next_tlm += TLM_PERIOD_MS;
             if ((int32_t)(now - next_tlm) >= 0)
             {

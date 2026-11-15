@@ -46,3 +46,7 @@ pip install pyserial numpy matplotlib pyyaml pytest
 ```
 
 `.venv/` 已被 `.gitignore` 排除，不会提交到仓库。
+
+装车后只用无线观察 HWT101：在仓库根目录运行
+`.\Code\Tools\.venv\Scripts\python.exe Code/Tools/nrf_term.py --port COM6 --seconds 60`。
+默认模式不发送命令；每秒显示当前航向角和 Z 轴角速度。使用电脑实际识别到的无线 COM 号，无需主控 USB。

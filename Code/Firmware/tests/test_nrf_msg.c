@@ -47,6 +47,7 @@ static const struct
     {"TLM_ENCODER", NRF_MSG_DIAG_ENC},
     {"TLM_HEALTH", NRF_MSG_DIAG_HEALTH},
     {"TLM_WDG", NRF_MSG_DIAG_WDG},
+    {"TLM_HWT101", NRF_MSG_TLM_HWT101},
     {"CMD_MODE", NRF_MSG_CMD_MODE},
 };
 
@@ -68,6 +69,11 @@ static void msg_from_fields(nrf_msg_id_t id, const long long *v, nrf_msg_t *m)
             {
                 m->u.diag_wdg.ages_ms[j] = (uint16_t)v[1 + j];
             }
+            break;
+        case NRF_MSG_TLM_HWT101:
+            m->u.hwt101.sample_ms = (uint32_t)v[0];
+            m->u.hwt101.yaw_cdeg = (int16_t)v[1];
+            m->u.hwt101.wz_mdps = (int32_t)v[2];
             break;
         case NRF_MSG_DIAG_HEALTH:
             m->u.diag_health.t_ms = (uint32_t)v[0];
@@ -250,7 +256,7 @@ static void test_pack_unpack_match_vectors(void)
         TEST_ASSERT_EQUAL_MEMORY_MESSAGE(&m.u, &back.u, sizeof m.u, vec[i].name);
         checked++;
     }
-    TEST_ASSERT_EQUAL_INT(19, checked);
+    TEST_ASSERT_EQUAL_INT(20, checked);
 }
 
 /** @brief 向量里的无线包：nrf_pkt_build 拼出同样 32 字节，nrf_pkt_data 取回帧。 */
@@ -330,6 +336,7 @@ static void test_accept_debug_mode(void)
     TEST_ASSERT_EQUAL(NRF_RX_OK, nrf_msg_accept(MODE_DEBUG, NRF_MSG_CMD_MODE, p, 3, &m));
     TEST_ASSERT_EQUAL(NRF_RX_OK, nrf_msg_accept(MODE_DEBUG, NRF_MSG_PING, p, 6, &m));
     TEST_ASSERT_EQUAL(NRF_RX_UNKNOWN, nrf_msg_accept(MODE_DEBUG, NRF_MSG_TLM_STATE, p, 22, &m));
+    TEST_ASSERT_EQUAL(NRF_RX_UNKNOWN, nrf_msg_accept(MODE_DEBUG, NRF_MSG_TLM_HWT101, p, 10, &m));
     TEST_ASSERT_EQUAL(NRF_RX_UNKNOWN, nrf_msg_accept(MODE_DEBUG, NRF_MSG_CMD_ACK, p, 4, &m));
     TEST_ASSERT_EQUAL(NRF_RX_UNKNOWN, nrf_msg_accept(MODE_DEBUG, NRF_MSG_PONG, p, 8, &m));
     TEST_ASSERT_EQUAL(NRF_RX_UNKNOWN, nrf_msg_accept(MODE_DEBUG, 0x7F, p, 0, &m));

@@ -20,6 +20,8 @@
 #define UART_LOOP_IDLE_MS 1000u
 /** 每次从流缓冲区取多少字节 */
 #define UART_LOOP_RX_CHUNK 256u
+/** USART3 流缓冲容量为 1024 字节（uart_rx.c）；单次最多清一整队列，不能因外部传感器持续发送而不返回。 */
+#define UART3_DRAIN_LIMIT 1024u
 /** 1 ms = 1000 µs */
 #define US_PER_MS 1000u
 /** 伪随机数初值（任取非 0 值）；负载内容只需「不是固定图案」，CRC 已能发现任何改动 */
@@ -60,6 +62,10 @@ static uint32_t drain(uart_port_t port, uint32_t timeout_ms)
     {
         loop_rx_feed(&loop_rx, rx_chunk, n, NULL, NULL);
         total += (uint32_t)n;
+        if (port == UART_PORT_3 && total >= UART3_DRAIN_LIMIT)
+        {
+            break;
+        }
         n = uart_rx_read(port, rx_chunk, sizeof rx_chunk, 0);
     }
     return total;
@@ -93,8 +99,12 @@ bool uart_loop_run(uart_port_t port, uint32_t payload_len, uint32_t rounds, uart
     }
 
     // 第 1 步：清掉开始前积存的旧数据，统计从干净的状态开始
-    while (uart_rx_read(port, rx_chunk, sizeof rx_chunk, 0) > 0)
+    size_t discarded = 0u;
+    size_t nread;
+    while ((port != UART_PORT_3 || discarded < UART3_DRAIN_LIMIT) &&
+           (nread = uart_rx_read(port, rx_chunk, sizeof rx_chunk, 0)) > 0u)
     {
+        discarded += nread;
     }
     loop_rx_init(&loop_rx);
     uart_rx_stats_t s0;
@@ -130,8 +140,12 @@ bool uart_loop_run(uart_port_t port, uint32_t payload_len, uint32_t rounds, uart
     }
 
     // 第 3 步：发完后继续收，直到连续 1 s 没有新字节（中止时跳过，见上）
-    while (!rep->aborted && drain(port, UART_LOOP_IDLE_MS) > 0)
+    // USART3 自环时两端同步，发完后一个空闲窗口已足够；即使误接了持续输出的传感器也必须交还接收权。
+    uint32_t tail_ms = osKernelGetTickCount();
+    while (!rep->aborted && (port != UART_PORT_3 || osKernelGetTickCount() - tail_ms < UART_LOOP_IDLE_MS) &&
+           drain(port, UART_LOOP_IDLE_MS) > 0)
     {
+        rep->aborted = safety_mode() == MODE_MATCH;
     }
     // 空闲等待本身不算传输时间。osDelay 类等待可能比 1000 ms 短不到 1 个节拍，
     // 包很少时总用时可能小于等待时间，先判断再减，避免无符号下溢成 42 亿

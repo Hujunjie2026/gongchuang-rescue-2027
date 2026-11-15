@@ -7,9 +7,8 @@
  *   - USART3：PD8（TX）与 PD9（RX）用杜邦线短接做自环，本机发、本机收。
  * 只供台架调试；比赛模式下必须拒绝（见 cli_task.c 命令分发处的 TODO）。
  *
- * TODO(胡珺杰): 测试期间命令行任务临时充当 USART2/USART3 流缓冲区的唯一读者（uart_rx 要求单读者）。
- *   以后 vision_link（USART2）、sensors（USART3，HWT101）任务常驻读这两个口时，本测试必须改成
- *   先让那些任务暂停读取，或者干脆在那些任务里实现，否则两个读者会互相抢数据。
+ * 测试期间命令行是该流缓冲区唯一读者：USART2 先关闭 vision_link；USART3 先移除真件，
+ * 由 CLI 取得独占权并被动检查线路无数据，结束后交还 HWT101 采集任务。
  */
 #ifndef UART_LOOP_H
 #define UART_LOOP_H

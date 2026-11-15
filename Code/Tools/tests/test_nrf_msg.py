@@ -17,9 +17,19 @@ sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS.parent / "Vision" / "link"))
 
 import nrf_msg as nm  # noqa: E402
+import nrf_term as term  # noqa: E402
 from maix_link import encode_frame  # noqa: E402
 
 VECTORS = TOOLS.parent / "Firmware" / "protocol" / "vectors" / "nrf_msgs.txt"
+
+
+def test_hwt_monitor_distinguishes_current_stale_and_absent() -> None:
+    """无数据、时效内的负航向/正角速度、停止更新三种情况必须可区分。"""
+    sample = (12345, -1234, 120000)
+    assert "unavailable" in term.fmt_hwt101(None, None, 100.0)
+    assert "yaw=-12.34deg wz=120.000deg/s" in term.fmt_hwt101(sample, 100.0, 100.05)
+    expired = term.fmt_hwt101(sample, 100.0, 101.0)
+    assert "stale" in expired and "yaw=" not in expired
 
 
 def load() -> list[tuple[str, list[int], bytes]]:
@@ -46,9 +56,9 @@ def test_pack_and_unpack_match_vector(name: str, fields: list[int], payload: byt
 
 
 def test_vector_count() -> None:
-    """19 条消息覆盖所有编号，加 1 条整包；防止截断或重复掩盖测试缺失。"""
+    """20 条消息覆盖所有编号，加 1 条整包；防止截断或重复掩盖测试缺失。"""
     v = load()
-    assert len(v) == 20
+    assert len(v) == 21
     assert {name for name, _, _ in v[:-1]} == set(nm.IDS)
     assert v[-1][0] == "RADIO_PKT"
 

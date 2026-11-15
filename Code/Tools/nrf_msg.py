@@ -18,6 +18,7 @@ TLM_TOF_ROW = 0x17
 TLM_ENCODER = 0x18
 TLM_HEALTH = 0x19
 TLM_WDG = 0x1A
+TLM_HWT101 = 0x1B
 PARAM_GET = 0x20
 CMD_DRIVE = 0x21
 CMD_SERVO = 0x22
@@ -39,6 +40,7 @@ FORMATS: dict[int, tuple[str, str, int]] = {
     TLM_ENCODER: ("TLM_ENCODER", "<Iii", 0),  # 采样时刻 µs、电机 A 和 B 的累计 counts
     TLM_HEALTH: ("TLM_HEALTH", "<IBIIHH", 0), # ms、在线位、两路错误数与数据年龄
     TLM_WDG: ("TLM_WDG", "<I6H", 0),         # ms、六项报到年龄 ms（0xffff=未监视）
+    TLM_HWT101: ("TLM_HWT101", "<Ihi", 0),   # 主控接收时刻 ms、航向 cdeg、Z 轴角速度 mdps
     DIAG_SUB: ("DIAG_SUB", "<HBB", 0),         # 命令序号、流掩码、档位
     PARAM_GET: ("PARAM_GET", "<HH", 0),        # seq id
     CMD_DRIVE: ("CMD_DRIVE", "<Hhh", 0),       # seq left_mm_s right_mm_s

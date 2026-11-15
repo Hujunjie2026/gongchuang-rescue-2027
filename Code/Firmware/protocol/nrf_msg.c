@@ -34,6 +34,8 @@ static size_t msg_len(uint8_t id)
             return 17u; // 传感器健康：时标 ms、在线位、错误累计、样本年龄 ms
         case NRF_MSG_DIAG_WDG:
             return 16u; // 任务健康：时标 ms、按枚举顺序的任务年龄 ms
+        case NRF_MSG_TLM_HWT101:
+            return 10u; // u32 样本时间 ms、i16 航向 cdeg、i32 角速度 mdps
         case NRF_MSG_TLM_STATE:
             return 22u; // u32 t_ms, u8 mode, u32 match_ms, u8 flags, u16 ×6
         case NRF_MSG_PARAM_VALUE:
@@ -116,6 +118,11 @@ size_t nrf_msg_pack(const nrf_msg_t *m, uint8_t *out, size_t cap)
     // 按字段表顺序逐个写入（偏移见各分支注释）
     switch (m->id)
     {
+        case NRF_MSG_TLM_HWT101:
+            put_u32(&out[0], m->u.hwt101.sample_ms);      // 时间戳小端，不使用主机结构体对齐
+            put_u16(&out[4], (uint16_t)m->u.hwt101.yaw_cdeg); // 航向以补码保留负角度
+            put_u32(&out[6], (uint32_t)m->u.hwt101.wz_mdps);  // 满量程角速度不能压缩成 i16
+            break;
         case NRF_MSG_DIAG_WDG:
             // 编码任务健康：时标 ms、按枚举顺序的任务年龄 ms，逐字段写入以排除 C 结构体对齐填充。
             put_u32(&out[0], m->u.diag_wdg.t_ms);
@@ -245,6 +252,11 @@ bool nrf_msg_unpack(uint8_t id, const uint8_t *p, size_t n, nrf_msg_t *out)
     out->id = id;
     switch (id)
     {
+        case NRF_MSG_TLM_HWT101:
+            out->u.hwt101.sample_ms = get_u32(&p[0]);        // 原样保留主控时间戳
+            out->u.hwt101.yaw_cdeg = (int16_t)get_u16(&p[4]); // 恢复带符号的航向
+            out->u.hwt101.wz_mdps = (int32_t)get_u32(&p[6]);  // 恢复带符号的角速度
+            break;
         case NRF_MSG_DIAG_WDG:
             // 解码任务健康：时标 ms、按枚举顺序的任务年龄 ms，带符号字段按补码恢复。
             out->u.diag_wdg.t_ms = get_u32(&p[0]);

@@ -17,6 +17,7 @@
 #include "encoder_calc.h"
 #include "fw_version.h"
 #include "heartbeat.h"
+#include "hwt101.h"
 #include "i2c_cmd.h"
 #include "line_asm.h"
 #include "log.h"
@@ -417,7 +418,18 @@ static cli_result_t cmd_uart(int argc, char *argv[])
         return CLI_ERR_HANDLER;
     }
     uart_loop_report_t r;
-    if (!uart_loop_run(port, (uint32_t)bytes, (uint32_t)rounds, &r))
+    // USART3 的台架环回需临时独占，避免常驻 HWT 任务和测试程序抢读一个 DMA 接收流。
+    if (port == UART_PORT_3 && !hwt101_loopback_begin())
+    {
+        log_printf("uart loop 3: USART3 unavailable or active (disconnect device before loopback)\r\n");
+        return CLI_ERR_HANDLER;
+    }
+    bool ran = uart_loop_run(port, (uint32_t)bytes, (uint32_t)rounds, &r);
+    if (port == UART_PORT_3)
+    {
+        hwt101_exclusive_end();
+    }
+    if (!ran)
     {
         log_printf("uart loop: port %" PRId32 " RX start failed\r\n", port_no);
         return CLI_ERR_HANDLER;

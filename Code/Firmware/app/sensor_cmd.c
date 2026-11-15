@@ -367,13 +367,9 @@ cli_result_t sensor_cmd_tof(int argc, char *argv[])
 /** hwt read 的时长上限（ms） */
 #define HWT_READ_MS_MAX 10000
 
-cli_result_t sensor_cmd_hwt(int argc, char *argv[])
+/** @brief 执行一条已取得所需 USART3 权限的命令；argc、argv 来自 CLI；仅 CLI 任务调用。 */
+static cli_result_t hwt_command(int argc, char *argv[])
 {
-    if (!hwt101_open())
-    {
-        log_printf("hwt: USART3 RX start failed\r\n");
-        return CLI_ERR_HANDLER;
-    }
     // 不带参数：解析统计
     if (argc == 1)
     {
@@ -395,7 +391,15 @@ cli_result_t sensor_cmd_hwt(int argc, char *argv[])
     {
         hwt101_gyro_t g = {0};
         hwt101_angle_t a = {0};
-        uint32_t n = hwt101_poll((uint32_t)ms, &g, &a);
+        bool gyro_seen, angle_seen;
+        uint32_t n = hwt101_poll((uint32_t)ms, &g, &a, &gyro_seen, &angle_seen);
+        // 缺任一种样本时明确报出哪类实际收到，避免用零冒充未收到的物理测量值。
+        if (!gyro_seen || !angle_seen)
+        {
+            log_printf("hwt read frames=%" PRIu32 " fps_x10=%" PRIu32 " gyro_seen=%u angle_seen=%u (incomplete)\r\n",
+                       n, n * 10000u / (uint32_t)ms, (unsigned)gyro_seen, (unsigned)angle_seen);
+            return CLI_OK;
+        }
         int32_t wz = hwt101_gyro_mdps(g.wz);
         int32_t yaw = hwt101_angle_cdeg(a.yaw);
         log_printf("hwt read frames=%" PRIu32 " fps_x10=%" PRIu32 " wz_mdps=%" PRId32 " raw_wz_mdps=%" PRId32
@@ -434,4 +438,23 @@ cli_result_t sensor_cmd_hwt(int argc, char *argv[])
     }
     log_printf("usage: hwt [detect | read <ms> | rate200 | cal start|stop | zero | loopback]\r\n");
     return CLI_ERR_HANDLER;
+}
+
+cli_result_t sensor_cmd_hwt(int argc, char *argv[])
+{
+    // 读取和统计通过共享采集快照完成；即使 CLI 读 10 秒，无线仍持续更新。
+    if (argc == 1 || (argc >= 2 && strcmp(argv[1], "read") == 0))
+    {
+        return hwt_command(argc, argv);
+    }
+    // 探测会改主控波特率、自检会注入合成帧，直至操作结束都禁止当作无线测量值。
+    bool loop = argc == 2 && strcmp(argv[1], "loopback") == 0;
+    if (!(loop ? hwt101_loopback_begin() : hwt101_exclusive_begin()))
+    {
+        log_printf("hwt: USART3 unavailable or active (disconnect device before loopback)\r\n");
+        return CLI_ERR_HANDLER;
+    }
+    cli_result_t result = hwt_command(argc, argv);
+    hwt101_exclusive_end();
+    return result;
 }

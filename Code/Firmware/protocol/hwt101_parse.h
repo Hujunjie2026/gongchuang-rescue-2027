@@ -50,7 +50,7 @@ typedef struct
 
 /* ---- 寄存器与命令（官方协议寄存器表） ---- */
 #define HWT101_REG_SAVE 0x00u     /**< 保存 0x0000 / 重启 0x00FF / 恢复出厂 0x0001 */
-#define HWT101_REG_RRATE 0x03u    /**< 输出速率：0x06 = 10 Hz（默认），0x0B = 200 Hz */
+#define HWT101_REG_RRATE 0x03u    /**< 0x06 默认 10 Hz；0x0B 标称 200 Hz，本车 T5 实测每类约 250 Hz */
 #define HWT101_REG_BAUD 0x04u     /**< 波特率：0x02 = 9600（寄存器表默认），0x06 = 115200 */
 #define HWT101_REG_KEY 0x69u      /**< 解锁：写 0xB588 */
 #define HWT101_REG_CALIYAW 0x76u  /**< 写 0 = Z 轴角度归零 */

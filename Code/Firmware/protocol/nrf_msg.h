@@ -55,6 +55,7 @@ typedef enum
     NRF_MSG_DIAG_ENC = 0x18, /**< 只读编码器快照：时标 µs、A/B 通道累计计数 */
     NRF_MSG_DIAG_HEALTH = 0x19, /**< 传感器健康：时标 ms、在线位、错误累计、样本年龄 ms */
     NRF_MSG_DIAG_WDG = 0x1a, /**< 任务健康：时标 ms、按枚举顺序的任务年龄 ms */
+    NRF_MSG_TLM_HWT101 = 0x1b, /**< 车→PC：HWT101 最近有效的航向和 Z 轴角速度 */
     NRF_MSG_TEST_BURST = 0x32,  /**< 车→PC：吞吐量测试用的满长帧（`nrf burst` 命令触发，仅调试模式） */
 } nrf_msg_id_t;
 
@@ -222,6 +223,14 @@ typedef struct
     uint16_t ages_ms[NRF_DIAG_WDG_SLOTS]; /**< 任务年龄（ms），65535 未监视；监视中最多 65534 */
 } nrf_diag_wdg_t;
 
+/** HWT101 主动遥测：独立于 BMI323，只发布两种数据均新鲜的样本。 */
+typedef struct
+{
+    uint32_t sample_ms; /**< 主控接收有效样本的时间戳（ms，可回绕） */
+    int16_t yaw_cdeg;   /**< 航向角（0.01°，范围 ±180°） */
+    int32_t wz_mdps;    /**< Z 轴角速度（0.001°/s，范围 ±2000°/s） */
+} nrf_hwt101_t;
+
 /** 一条消息：编号 + 内容 */
 typedef struct
 {
@@ -244,6 +253,7 @@ typedef struct
         nrf_diag_enc_t diag_enc;
         nrf_diag_health_t diag_health;
         nrf_diag_wdg_t diag_wdg;
+        nrf_hwt101_t hwt101;
         nrf_test_burst_t test_burst;
     } u;
 } nrf_msg_t;

@@ -44,11 +44,11 @@ cli_result_t sensor_cmd_tof(int argc, char *argv[]);
  * @param argv 子命令
  * @return CLI_OK；参数错误或操作失败返回 CLI_ERR_HANDLER
  *
- * HWT101 还没到货，除 loopback 外**全部待实测**（T5）。USART3 由本命令独占使用（`uart loop 3` 也用它，不要同时用）。
+ * 采集任务平时独占 USART3；读数/统计只看采集结果，配置和环回临时接管后归还。
  *   hwt                解析统计
  *   hwt detect         依次试 115200 / 9600，报告识别到的波特率
  *   hwt read <ms>      收 ms 毫秒（1..10000），打印帧数、帧率、最新校准后角速度和航向角
- *   hwt rate200        设 200 Hz 输出（9600 时先改 115200）并保存
+ *   hwt rate200        保留旧名：保存 0x0B 档（9600 时先改 115200）；T5 实测每类约 250 Hz
  *   hwt cal start|stop 手动零偏采集开始 / 结束（车必须静止）
  *   hwt zero           航向角清零并保存
  *   hwt loopback       PD8↔PD9 短接时的串口环回自检（115200、9600 各 6 帧）
