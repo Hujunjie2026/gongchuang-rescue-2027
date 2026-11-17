@@ -76,3 +76,23 @@ pip install pyserial numpy matplotlib pyyaml pytest
 ```
 
 数组中的两轮值按左、右排列。可用 `[-80,-80,1000]` 测后退，用 `[-80,80,1000]` 测转向，用 `[80,0,1000]` 测单侧；时间均为毫秒。调整步骤顺序、占空比或时长只需编辑电脑上的 JSON。
+
+### 跑偏观测：同时记录六轴、航向与双轮
+
+在仓库根目录执行以下命令，静置采集 5 秒。输出带单位、主控样本时标和电脑接收相对时间，可在 PowerShell 命令末尾加 `> stationary.txt` 保存。四个可选通道为 `imu`（BMI323）、`hwt101`（航向和 Z 角速度）、`enc`（双轮原始计数）、`tof`（完整点阵）。
+
+```powershell
+.\Code\Tools\.venv\Scripts\python.exe Code/Tools/nrf_term.py --port COM6 --capture 5 --streams enc,imu,hwt101
+```
+
+以下为**会驱动履带**的调试计划。确认场地和供电后才运行。每个运动步骤必须选择 `enc`；其余通道按测试需要选择。未写 `streams` 的旧运动计划继续采集编码器和点阵。
+
+```json
+[
+  {"capture_s": 5, "streams": ["imu", "hwt101", "enc"]},
+  {"wheels": [100, 100, 3000], "streams": ["enc", "imu", "hwt101", "tof"]},
+  {"capture_s": 3, "streams": ["imu", "hwt101", "enc"]}
+]
+```
+
+比较跑偏时要对齐时间窗口。运动摘要的 `delta(A,B)` 和 `yaw_delta_deg` 都从起步前基线算到停车收尾。如果只比较驱动期间，用 `drive_yaw_delta_deg`，并从编码器逐样本输出中取同一 `rx_ms` 窗口内的增量。右轮 A 向前计数增加，左轮 B 向前计数减少，因此直行时比较两侧增量的绝对值。BMI323 的角速度按传感器自身轴向给出，使用前先用已知方向的小角度转动核对其 Z 轴与 HWT101 的符号。横向偏移距离需用地面标记或独立位置测量。

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import nrf_msg as nm
 from nrf_diag import Diagnostics, Grid, LEASE_RENEW_S, PROFILES, STATE_WAIT_S, STREAMS, U32_HALF, U32_MASK
+from nrf_inertial import Coverage, FRESH_S, STREAM_IDS, InertialSamples
 
 if TYPE_CHECKING:
     from nrf_term import Link
@@ -19,11 +21,11 @@ KEEP_S = 0.15    # 保活间隔，秒
 KEEP_TIMEOUT_S = 0.5  # TIM6 在最后一次有效保活后停车
 BASELINE_S = 1.0  # 订阅后的等待上限，给完整点阵和两轮静止读数留出时间
 TAIL_S = 1.0      # 覆盖惯性滑行及至少两个完整点阵周期
-FRESH_S = 0.4     # 中档编码器 10 Hz、点阵 5 Hz，允许一个点阵周期丢失
 POLL_S = 0.01     # 状态等待周期，秒，采集在独立串口线程
 MIN_TRAVEL_COUNTS = 64  # 取 T10 标称 64000 计数/输出轴转的千分之一，排除 T7 的几个计数抖动
 REST_MIN_US = 150_000   # 中档三次计数对应约 200 ms，为时基抖动留有余量
 REST_MAX_US = 400_000   # 三次采样远隔多个周期时不能据此验收停稳
+DEFAULT_STREAMS = frozenset({"enc", "tof"})
 
 
 def valid_wheels(left: int, right: int, duration_ms: int) -> bool:
@@ -37,8 +39,10 @@ def valid_wheels(left: int, right: int, duration_ms: int) -> bool:
 class JogSamples(Diagnostics):
     """保留一次短测的新编码器样本及完整点阵，时间为 USB 接收时的 PC 单调秒。"""
 
+    streams: frozenset[str] = DEFAULT_STREAMS
     encoders: list[tuple[float, tuple[int, ...]]] = field(default_factory=list)
     grids: list[tuple[float, int, Grid]] = field(default_factory=list)
+    inertial: InertialSamples = field(default_factory=InertialSamples)
 
     def feed(self, mid: int, fields: tuple[int, ...], now: float) -> None:
         """串口线程持锁处理一条合法报文，只保存采样时标推进或八行收齐的记录。"""
@@ -47,20 +51,37 @@ class JogSamples(Diagnostics):
         if self.fresh[mid] > count:
             if mid == nm.TLM_ENCODER:
                 self.encoders.append((now, fields))
-            elif mid == nm.TLM_TOF_ROW and self.grid is not None:
+            elif mid == nm.TLM_TOF_ROW and "tof" in self.streams and self.grid is not None:
                 self.grids.append((now, fields[0], self.grid))
+            elif ((mid == nm.TLM_IMU and "imu" in self.streams)
+                  or (mid == nm.TLM_HWT101 and "hwt101" in self.streams)):
+                self.inertial.add(mid, fields, now)
 
-    def ready(self, now: float, require_tof: bool) -> bool:
-        """起步前应有新鲜的静止编码器及本次要求的完整点阵，持锁调用。"""
+    def ready(self, now: float) -> bool:
+        """检查最近两次双轮读数是否新鲜且静止，now 为 PC 单调秒，持锁调用。"""
         return (len(self.encoders) >= 2
                 and self.encoders[-2][1][1:] == self.encoders[-1][1][1:]
-                and now - self.encoders[-2][0] < FRESH_S
-                and (not require_tof or (bool(self.grids) and now - self.grids[-1][0] < FRESH_S)))
+                and now - self.encoders[-2][0] < FRESH_S)
+
+
+def _covered(name: str, samples: Iterable[tuple[float, tuple[int, ...]]], start: float, now: float) -> bool:
+    """主线程验证 enc 或 tof 从起步基线到收尾的覆盖。start、now、样本接收时刻均为单调秒。"""
+    coverage = Coverage()
+    for at, fields in samples:
+        # 只让距起步最近的基线进入连续性判断，先前等待订阅的时间不属于动作窗口。
+        if at <= start:
+            coverage = Coverage()
+        coverage.add(STREAM_IDS[name], fields, at)
+    ok = (coverage.first <= start and start - coverage.first < FRESH_S and coverage.covers(start, now))
+    gap = (max(start - coverage.first, coverage.max_gap_s, now - coverage.last)
+           if coverage.count else now - start)
+    print(f"{name} max_gap_ms={gap*1000:.0f} covered={ok}")
+    return ok
 
 
 def _report(data: JogSamples, start: float, duration_ms: float, now: float, left: int, right: int,
             require_tof: bool) -> bool:
-    """输出起步、指令窗口、收尾的读数；按采样时标验两轮方向及停车，主线程持锁调用。"""
+    """输出起步、指令窗口、收尾的读数；主线程对已从接收线程移交的样本验方向和停车。"""
     end = start + duration_ms / 1000
     baseline = [sample for at, sample in data.encoders if at <= start][-1]
     tail = [sample for at, sample in data.encoders if at > end]
@@ -85,19 +106,28 @@ def _report(data: JogSamples, start: float, duration_ms: float, now: float, left
     during_grids = [g for g in data.grids if start < g[0] <= end]
     for at, sample in data.encoders:
         print(f"enc rx_ms={(at-start)*1000:.0f} mcu_us={sample[0]} A={sample[1]} B={sample[2]}")
-    # 点阵没有 MCU 时间戳，分组仅表示 USB 收齐时相对于指令写出的时间。
-    for label, grids in (("before", [g for g in data.grids if g[0] <= start]),
-                         ("during", during_grids),
-                         ("after", [g for g in data.grids if g[0] > end])):
-        print(f"tof {label} complete={len(grids)}")
-        if grids:
-            at, seq, grid = grids[-1]
-            print(f"tof {label} last_seq={seq} rx_ms={(at-start)*1000:.0f} mm:")
-            for row in grid:
-                print(" ".join(str(mm) for mm in row))
+    continuous = _covered("enc", data.encoders, start, now)
+    if require_tof:
+        # 点阵没有 MCU 时间戳，分组仅表示 USB 收齐时相对于指令写出的时间。
+        for label, grids in (("before", [g for g in data.grids if g[0] <= start]),
+                             ("during", during_grids),
+                             ("after", [g for g in data.grids if g[0] > end])):
+            print(f"tof {label} complete={len(grids)}")
+            # 全部记录便于回看行驶途中障碍物；段末沿用旧的 last_seq 标签兼容既有摘要。
+            for index, (at, seq, grid) in enumerate(grids, 1):
+                key = "last_seq" if index == len(grids) else "seq"
+                print(f"tof {label} {key}={seq} rx_ms={(at-start)*1000:.0f} mm:")
+                for row in grid:
+                    print(" ".join(str(mm) for mm in row))
+        # 点阵无车端时标，仅用完整八行收齐的接收时刻核算最大空档；残行不能弥补断流。
+        grid_ok = _covered("tof", ((at, (seq,)) for at, seq, _ in data.grids), start, now)
+        continuous = continuous and grid_ok
+    grid_count = f" during_grids={len(during_grids)}" if require_tof else ""
     print(f"delta(A,B)={delta} wheel_ok(A,B)={tuple(wheel_ok)} encoder_rest={stable} "
-          f"during_enc={during_enc} during_grids={len(during_grids)}")
-    return bool(all(wheel_ok) and stable and during_enc and state and state[1] == 0 and not data.resets
+          f"during_enc={during_enc}{grid_count}")
+    inertial_ok = data.inertial.report(start, end, now, data.streams)
+    return bool(all(wheel_ok) and stable and during_enc and continuous and inertial_ok
+                and state and state[1] == 0 and not data.resets
                 and now - data.received[nm.TLM_STATE] < FRESH_S
                 and (not require_tof or (during_grids and data.grids[-1][0] > end
                                         and now - data.grids[-1][0] < FRESH_S)))
@@ -112,7 +142,7 @@ def _command(link: Link, left: int, right: int, duration_ms: int) -> bool:
     return bool(ok and reply and reply[2] == 0)
 
 
-def _motion_issue(data: JogSamples, now: float, require_tof: bool) -> str | None:
+def _motion_issue(data: JogSamples, now: float) -> str | None:
     """在接收锁内检查模式与传感器新鲜度，按具体原因返回英文终端诊断；now 为单调秒。"""
     state = data.latest.get(nm.TLM_STATE)
     if data.resets:
@@ -121,11 +151,14 @@ def _motion_issue(data: JogSamples, now: float, require_tof: bool) -> str | None
         return "MCU entered match mode"
     if state and state[3] & nm.FLAG_SELFTEST_FAIL:
         return "MCU selftest failed"
-    channels = (nm.TLM_STATE, nm.TLM_ENCODER, nm.TLM_TOF_ROW) if require_tof else (nm.TLM_STATE, nm.TLM_ENCODER)
-    for mid in channels:
+    # received 只在时标推进或八行收齐时更新，连接在线但重播旧读数也会失效。
+    for mid in (nm.TLM_STATE, *(STREAM_IDS[name] for name in sorted(data.streams))):
         age = now - data.received.get(mid, float("-inf"))
         if age >= FRESH_S:
             return f"stale {nm.FORMATS[mid][0]} age_ms={age*1000:.0f}"
+        # 一包旧的周期广播刚抵达也有很小的 PC 年龄；至少再收到一个新时标才证明惯性流在更新。
+        if mid in (nm.TLM_IMU, nm.TLM_HWT101) and data.fresh[mid] < 2:
+            return f"waiting for advancing {nm.FORMATS[mid][0]}"
     return None
 
 
@@ -146,14 +179,23 @@ def _motion_ack(link: Link, mid: int, fields: tuple[int, ...], cutoff: float, st
     return False
 
 
-def run_wheels(link: Link, left: int, right: int, duration_ms: int, *, require_tof: bool = True) -> bool:
-    """主线程测试双轮。输入见 valid_wheels；require_tof 表示还需点阵验收，返回整步是否通过。"""
+def run_wheels(link: Link, left: int, right: int, duration_ms: int, *, require_tof: bool = True,
+               require_streams: frozenset[str] | None = None) -> bool:
+    """主线程按 ±300‰ 和 1..65535 ms 测双轮，或传三个零停车。返回整步验收结果。
+
+    显式通道须含 enc，可选 imu、hwt101、tof。省略时沿用 require_tof 的双轮/点阵选择。
+    """
     if not valid_wheels(left, right, duration_ms):
         raise ValueError("invalid CMD_WHEELS duty or duration")
     if left == right == 0:
         # 主动停车无需等待传感器上线；固件仍负责检查比赛锁。
         return _command(link, 0, 0, 0)
-    data = JogSamples()
+    streams = require_streams
+    if streams is None:
+        streams = DEFAULT_STREAMS if require_tof else frozenset({"enc"})
+    if "enc" not in streams or not streams.issubset(STREAM_IDS):
+        raise ValueError("wheel streams must include enc and may include imu, hwt101, tof")
+    data = JogSamples(streams=streams)
     with link.lock:
         link.diagnostics, link.monitor_debug_only = data, True
     subscribed = False
@@ -175,7 +217,8 @@ def run_wheels(link: Link, left: int, right: int, duration_ms: int, *, require_t
             print("motion blocked: wheel control capability v1 unconfirmed")
             return False
         subscribed = True  # 即使订阅 ACK 丢失，固件也可能已经开启诊断流。
-        subscription = (STREAMS["enc"] | (STREAMS["tof"] if require_tof else 0), PROFILES["mid"])
+        # HWT101 始终独立广播，只有带订阅位的通道才加入 DIAG_SUB。
+        subscription = (sum(STREAMS.get(name, 0) for name in streams), PROFILES["mid"])
         ok, _, sub = link.send_cmd(nm.DIAG_SUB, *subscription)
         if not ok or not sub or sub[2] != 0:
             print("jog blocked: telemetry subscription unconfirmed")
@@ -190,10 +233,11 @@ def run_wheels(link: Link, left: int, right: int, duration_ms: int, *, require_t
                 if not state or state[1] != 0 or data.resets or state[3] & nm.FLAG_SELFTEST_FAIL:
                     print("jog blocked: reset, selftest or mode change")
                     return False
-                if data.ready(now, require_tof) and now - data.received[nm.TLM_STATE] < FRESH_S:
+                issue = _motion_issue(data, now)
+                if data.ready(now) and issue is None:
                     break
             if now >= until:
-                print("motion blocked: missing fresh stationary encoders or requested ToF")
+                print(f"motion blocked: {issue or 'missing fresh stationary encoders'}")
                 return False
             time.sleep(POLL_S)
         start = time.monotonic()
@@ -211,7 +255,7 @@ def run_wheels(link: Link, left: int, right: int, duration_ms: int, *, require_t
             need_keep = end > last_keep + KEEP_TIMEOUT_S
             if control_ok and need_keep and now < end and now >= keep_at:
                 with link.lock:
-                    issue = _motion_issue(data, now, require_tof)
+                    issue = _motion_issue(data, now)
                 cutoff = min(end, last_keep + KEEP_TIMEOUT_S)
                 if issue is None and now < cutoff:
                     control_ok = _motion_ack(link, nm.CMD_KEEP, (motion_seq,), cutoff, start)
@@ -240,10 +284,12 @@ def run_wheels(link: Link, left: int, right: int, duration_ms: int, *, require_t
                 wake_at = min(wake_at, keep_at)
             time.sleep(max(0, wake_at - time.monotonic()))
         with link.lock:
-            # 失去确认时以车端两道停车时限的较早者界定尾窗；总体验收仍返回失败。
-            print(f"stop_deadline_from_tx_ms={(stop_by-start)*1000:.0f} keep_confirmed={control_ok}")
-            verified = _report(data, start, (stop_by-start)*1000, time.monotonic(), left, right, require_tof)
-        return control_ok and verified
+            # 冻结此次采集。停租重试仍须检查实时模式，交给只保留最新状态的接收器。
+            finished = time.monotonic()
+            guard = Diagnostics(resets=data.resets)
+            if nm.TLM_STATE in data.latest:
+                guard.feed(nm.TLM_STATE, data.latest[nm.TLM_STATE], data.received[nm.TLM_STATE])
+            link.diagnostics = guard
     finally:
         try:
             if subscribed:
@@ -251,3 +297,7 @@ def run_wheels(link: Link, left: int, right: int, duration_ms: int, *, require_t
         finally:
             with link.lock:
                 link.diagnostics, link.monitor_debug_only = None, False
+    # 主线程锁外输出逐样本记录，耗时的终端 I/O 不会阻塞串口收包或推迟停租。
+    print(f"stop_deadline_from_tx_ms={(stop_by-start)*1000:.0f} keep_confirmed={control_ok}")
+    verified = _report(data, start, (stop_by-start)*1000, finished, left, right, "tof" in streams)
+    return control_ok and verified

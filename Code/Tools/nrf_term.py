@@ -6,6 +6,8 @@
 功能：
 - 默认：每秒打印主控状态、HWT101 航向/角速度和收帧速率；过期航向不显示，结束时按 seq 统计丢帧。
 - ``--diag snapshot|low|mid|high|bench``：单帧点阵、持续只读诊断或逐档实测；持续模式每 1.5 秒续租。
+- ``--capture SECONDS``：在调试模式静置采集，默认读取 BMI323 和 HWT101。
+- ``--streams enc,imu,hwt101,tof``：为采集或运动选择通道；运动需要 enc，默认 enc,tof。
 - ``--ping N``：以 ``--ping-hz`` 发 N 个 PING，统计往返时间和丢失。
 - ``--wheels LEFT RIGHT MS``：在调试模式发一次限时双履带动作并同步采集，单位为 ‰、‰、ms。
 - ``--jog DUTY MS``：双履带等占空比的简写。运动期间每 150 ms 确认保活。
@@ -44,7 +46,9 @@ import serial
 
 import nrf_msg as nm
 from nrf_diag import Diagnostics, PROFILES, STREAMS, STATE_WAIT_S, run_all, run_diagnostics
+from nrf_inertial import run_capture
 from nrf_jog import run_wheels, valid_wheels
+from nrf_plan import INERTIAL_STREAMS, WHEEL_STREAMS, load_plan, parse_streams, run_plan, valid_seconds
 from serial_term import open_port
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Vision" / "link"))
@@ -447,7 +451,7 @@ def main() -> None:
     ap.add_argument("--diag", choices=(*PROFILES, "bench"), help="完整点阵快照、分档持续读取或逐档测量")
     ap.add_argument("--all", action="store_true", help="统一只读监视，调试模式订阅全部诊断，比赛模式只接收")
     ap.add_argument("--passive", action="store_true", help="仅配合 --all：从赛前开始完全不发上行")
-    ap.add_argument("--streams", help="诊断流，逗号分隔：imu,tof,enc,health（含看门狗）；默认全部")
+    ap.add_argument("--streams", help="逗号分隔；采集/运动可选 enc,tof,imu,hwt101，--diag 可选 imu,tof,enc,health")
     ap.add_argument("--ping", type=int, help="发多少个 PING")
     ap.add_argument("--ping-hz", type=float, default=20.0, help="PING 频率")
     ap.add_argument("--burst", type=int, help="吞吐量测试时长（ms）")
@@ -455,6 +459,8 @@ def main() -> None:
     ap.add_argument("--param-set", type=int, nargs=2, metavar=("ID", "VALUE"))
     ap.add_argument("--drive", type=int, nargs=2, metavar=("LEFT", "RIGHT"), help="发一条 CMD_DRIVE（不会驱动电机）")
     motion = ap.add_mutually_exclusive_group()
+    motion.add_argument("--capture", type=float, metavar="SECONDS",
+                        help="调试模式只读采集指定秒数，默认 imu,hwt101")
     motion.add_argument("--jog", type=int, nargs=2, metavar=("PERMILLE", "MS"),
                         help="两履带等占空比的 --wheels 简写，0 0 停车")
     motion.add_argument("--wheels", type=int, nargs=3, metavar=("LEFT", "RIGHT", "MS"),
@@ -464,12 +470,14 @@ def main() -> None:
     ap.add_argument("--cmd-hz", type=float, default=10.0, help="命令可靠性测试的命令频率")
     args = ap.parse_args()
     wheels = (args.jog[0], *args.jog) if args.jog is not None else args.wheels
-    if wheels is not None or args.plan is not None:
+    if wheels is not None or args.plan is not None or args.capture is not None:
         if wheels is not None and not valid_wheels(*wheels):
             ap.error("左右履带范围为 ±300‰，时限 1..65535 ms；双履带均为零时只接受 0 ms")
         if args.all or args.passive or any(v is not None for v in (args.diag, args.ping,
                 args.burst, args.cli, args.param_get, args.param_set, args.drive, args.cmd_test)):
-            ap.error("运动或测试计划不能与其他命令或监视模式混用")
+            ap.error("运动、采集或测试计划不能与其他命令或监视模式混用")
+    if args.capture is not None and not valid_seconds(args.capture):
+        ap.error("--capture 秒数须在 (0, 2³¹] 内")
     if args.passive and not args.all:
         ap.error("--passive 只能配合 --all")
     if args.all and any(v is not None for v in (args.diag, args.streams, args.ping, args.burst,
@@ -480,16 +488,22 @@ def main() -> None:
     if args.diag and any(v is not None for v in
                          (args.ping, args.burst, args.param_get, args.param_set, args.drive, args.cmd_test)):
         ap.error("--diag 不能和其他命令混用")
-    names = set(s.strip() for s in args.streams.split(",")) if args.streams is not None else set(STREAMS)
-    if wheels is not None and args.streams is not None:
-        if names not in ({"enc"}, {"enc", "tof"}):
-            ap.error("运动命令的 --streams 只接受 enc 或 enc,tof")
-    elif args.streams is not None and (not args.diag or not names <= STREAMS.keys()
-                                     or (args.diag == "snapshot" and names != {"tof"})):
-        ap.error("--streams 仅适用于 --diag；允许 imu,tof,enc,health，snapshot 仅允许 tof")
-    mask = STREAMS["tof"] if args.diag == "snapshot" else sum(STREAMS[s] for s in names)
+    supplied = [s.strip() for s in args.streams.split(",")] if args.streams is not None else None
+    if wheels is not None or args.capture is not None:
+        defaults = WHEEL_STREAMS if wheels is not None else INERTIAL_STREAMS
+        try:
+            selected = parse_streams(defaults if supplied is None else supplied, motion=wheels is not None)
+        except ValueError as exc:
+            ap.error(str(exc))
+    elif args.diag:
+        # HWT101 由车端主动发送，不占诊断订阅位；保留原诊断模式的掩码与默认值。
+        names = set(STREAMS if supplied is None else supplied)
+        if not names <= STREAMS.keys() or (supplied is not None and args.diag == "snapshot" and names != {"tof"}):
+            ap.error("--diag --streams 允许 imu,tof,enc,health，snapshot 仅允许 tof")
+        mask = STREAMS["tof"] if args.diag == "snapshot" else sum(STREAMS[s] for s in names)
+    elif supplied is not None:
+        ap.error("--streams 需要与 --diag、--capture、--wheels 或 --jog 配合使用")
     if args.plan is not None:
-        from nrf_plan import load_plan, run_plan
         try:
             steps = load_plan(args.plan)
         except (ValueError, OSError) as exc:
@@ -500,8 +514,10 @@ def main() -> None:
     try:
         if args.plan is not None:
             success = run_plan(link, steps)
+        elif args.capture is not None:
+            success = run_capture(link, args.capture, selected)
         elif wheels is not None:
-            success = run_wheels(link, *wheels, require_tof="tof" in names)
+            success = run_wheels(link, *wheels, require_streams=selected)
         elif args.all:
             success = run_all(link, args.seconds, passive=args.passive)
         elif args.diag:

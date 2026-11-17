@@ -1,4 +1,5 @@
 """无线短程点动的 PC 串口与遥测验收边界，见 nrf-link.md。"""
+import re
 import sys
 import time
 from pathlib import Path
@@ -75,8 +76,12 @@ def test_retry_preserves_sequence_and_hard_deadline(mid: int, fields: tuple[int,
     assert len(writes) == 2 and writes[0][1:] == writes[1][1:]
 
 
-def test_missing_grid_prevents_movement(monkeypatch: pytest.MonkeyPatch) -> None:
-    """车只上报编码器和状态，无法完成点阵同步采集时应在起步前退出。"""
+@pytest.mark.parametrize("streams,mask,missing", [
+    (None, 6, "TLM_TOF_ROW"), (frozenset({"enc", "imu"}), 5, "TLM_IMU"),
+    (frozenset({"enc", "hwt101"}), 4, "TLM_HWT101")])
+def test_missing_sensor_prevents_movement(monkeypatch: pytest.MonkeyPatch, streams: frozenset[str] | None,
+                                         mask: int, missing: str, capsys: pytest.CaptureFixture[str]) -> None:
+    """车仅上报编码器和状态，缺任一要求的传感器时不发动作，HWT 广播不占订阅位。"""
     from test_nrf_diag import Board
     import nrf_jog as jog
     class NoGrid(Board):
@@ -89,14 +94,17 @@ def test_missing_grid_prevents_movement(monkeypatch: pytest.MonkeyPatch) -> None
             return super().send_cmd(mid, *fields)
     board = NoGrid()
     monkeypatch.setattr(jog, "time", board)
-    assert not jog.run_wheels(board, 100, 100, 250)
+    options = {"require_streams": streams} if streams is not None else {}
+    assert not jog.run_wheels(board, 100, 100, 250, **options)
     assert all(call[0] != nm.CMD_WHEELS for call in board.calls)
-    assert (nm.DIAG_SUB, 6, 2) in board.calls
+    assert (nm.DIAG_SUB, mask, 2) in board.calls
+    assert missing in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("failure,duration_ms", [("", 250), ("tail", 250), ("", 3000), ("renew", 3000),
                                                 ("match", 3000), ("start_ack", 3000), ("keep_ack", 3000),
-                                                ("late", 3000), ("old", 3000)])
+                                                ("late", 3000), ("old", 3000), ("inertial", 3000),
+                                                ("hwt_stale", 3000), ("hwt_frozen_baseline", 3000)])
 def test_movement_and_stop_require_fresh_tail(monkeypatch: pytest.MonkeyPatch, failure: str, duration_ms: int,
                                              capsys: pytest.CaptureFixture[str]) -> None:
     """实际运动后独立验证静止；末尾失联不能沿用已收过的静止值宣布成功。"""
@@ -129,6 +137,14 @@ def test_movement_and_stop_require_fresh_tail(monkeypatch: pytest.MonkeyPatch, f
                     after = 0 if self.moved_at is None else at - self.moved_at
                     count = int(min(duration_ms / 1000, max(0, after)) * 8000)
                     self.diagnostics.feed(nm.TLM_ENCODER, (self.tick * 50000, count, -count), at)
+                    # 航向跨过 +180° 到 −180°，实际只向正方向变化 2°；重复时标不能续命。
+                    stamp = self.tick * 50
+                    if failure == "hwt_stale" and self.moved_at is not None:
+                        stamp = int(self.moved_at * 1000)
+                    elif failure == "hwt_frozen_baseline":
+                        stamp = 1
+                    self.diagnostics.feed(nm.TLM_HWT101, (stamp, -17900 if after > 0 else 17900, 0), at)
+                    self.diagnostics.feed(nm.TLM_IMU, (self.tick * 50000, 0, 0, 1000, 0, 0, 0), at)
                 if self.tick % 4 == 0:
                     for row in range(8):
                         self.diagnostics.feed(nm.TLM_TOF_ROW, (self.tick, row) + (267,) * 8, at)
@@ -164,8 +180,9 @@ def test_movement_and_stop_require_fresh_tail(monkeypatch: pytest.MonkeyPatch, f
 
     board = TrackBoard()
     monkeypatch.setattr(jog, "time", board)
-    assert jog.run_wheels(board, 100, 100, duration_ms) is (not failure)
-    assert board.calls.count((nm.CMD_WHEELS, 100, 100, duration_ms)) == (0 if failure == "old" else 1)
+    streams = frozenset({"enc", "imu", "hwt101", "tof"}) if failure in ("inertial", "hwt_stale", "hwt_frozen_baseline") else None
+    assert jog.run_wheels(board, 100, 100, duration_ms, require_streams=streams) is (failure in ("", "inertial"))
+    assert board.calls.count((nm.CMD_WHEELS, 100, 100, duration_ms)) == (0 if failure in ("old", "hwt_frozen_baseline") else 1)
     if failure in ("old", "start_ack", "late", "keep_ack"):
         assert sum(c[0] == nm.CMD_KEEP for c in board.calls) == int(failure == "keep_ack")
     if duration_ms == 3000 and not failure:
@@ -175,7 +192,13 @@ def test_movement_and_stop_require_fresh_tail(monkeypatch: pytest.MonkeyPatch, f
     if failure in ("renew", "match"):
         assert board.calls.count((nm.DIAG_SUB, 6, 2)) == (2 if failure == "renew" else 1)
     output = capsys.readouterr().out
-    if not failure or failure == "tail":
+    if failure == "inertial":
+        assert (nm.DIAG_SUB, 7, 2) in board.calls
+        assert "yaw_delta_deg=2.00" in output and "acc_mg=(0, 0, 1000)" in output
+    elif failure == "hwt_stale":
+        assert "stale TLM_HWT101" in output and "yaw_delta_deg=unavailable" in output
+        assert sum(call[0] == nm.CMD_KEEP for call in board.calls) < 4
+    elif not failure or failure == "tail":
         assert f"delta(A,B)=({duration_ms*8}, {-duration_ms*8})" in output
         assert f"encoder_rest={not failure}" in output
     elif failure == "renew":
@@ -213,10 +236,37 @@ def test_short_window_or_one_count_does_not_pass(duration_ms: int, counts: int) 
     assert not _report(samples, .2, duration_ms, 1.1, 100, 100, True)
 
 
+@pytest.mark.parametrize("missing", ["enc", "tof", None])
+def test_short_motion_with_recovered_tail_gap(missing: str | None,
+                                              capsys: pytest.CaptureFixture[str]) -> None:
+    """350 ms 前进后两轮已停稳；单流在 0.50 至 1.10 s 缺样，恢复后仍应标该流失败。"""
+    from nrf_jog import JogSamples, _report
+    data = JogSamples()
+    for tick in range(17):
+        at = tick / 10
+        data.feed(nm.TLM_STATE, (tick * 100,) + (0,) * 9, at)
+        gap = 6 <= tick <= 10
+        if not (gap and missing == "enc"):
+            count = 1000 if tick >= 3 else 0
+            data.feed(nm.TLM_ENCODER, (tick * 100000, count, -count), at)
+        if not (gap and missing == "tof"):
+            for row in range(8):
+                data.feed(nm.TLM_TOF_ROW, (tick, row) + (tick,) * 8, at)
+    assert _report(data, .2, 350, 1.6, 100, 100, True) is (missing is None)
+    output = capsys.readouterr().out
+    if missing:
+        assert f"{missing} max_gap_ms=600 covered=False" in output
+    # 所有收齐的矩阵都能留档，每个帧号只出现一次，含之前只保留的各段末帧。
+    recorded = [int(seq) for seq in re.findall(r"\b(?:last_)?seq=(\d+) rx_ms=", output)]
+    assert recorded == [tick for tick in range(17) if not (missing == "tof" and 6 <= tick <= 10)]
+    assert "tof during last_seq=5" in output
+
+
 @pytest.mark.parametrize("left,right,wrong,passed", [
     (100, 0, False, True), (0, -120, False, True), (-100, -50, False, True),
     (100, -120, False, True), (100, -120, True, False), (100, 0, True, False)])
-def test_wheel_directions_and_stationary_side(left: int, right: int, wrong: bool, passed: bool) -> None:
+def test_wheel_directions_and_stationary_side(left: int, right: int, wrong: bool, passed: bool,
+                                             capsys: pytest.CaptureFixture[str]) -> None:
     """T7 的 A=右、B=左镜像映射；未驱动侧中途动过又回零同样不合格。"""
     from nrf_jog import JogSamples, _report
     data = JogSamples()
@@ -228,3 +278,4 @@ def test_wheel_directions_and_stationary_side(left: int, right: int, wrong: bool
         data.feed(nm.TLM_STATE, (100*tick,) + (0,)*9, at)
         data.feed(nm.TLM_ENCODER, (100000*tick, a, b), at)
     assert _report(data, .2, 350, 1.1, left, right, False) is passed
+    assert "tof before" not in capsys.readouterr().out

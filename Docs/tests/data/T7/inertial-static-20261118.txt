@@ -1,0 +1,394 @@
+hwt101 rx_ms=62 mcu_ms=369300 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=62 mcu_us=369297652 acc_mg=(-5, 11, -1008) gyro_mdps=(61, -61, 61)
+enc rx_ms=62 mcu_us=369309307 A_counts=-388 B_counts=0
+imu rx_ms=62 mcu_us=369307652 acc_mg=(-5, 10, -1008) gyro_mdps=(-31, -183, 153)
+hwt101 rx_ms=78 mcu_ms=369320 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=93 mcu_us=369327652 acc_mg=(-4, 10, -1006) gyro_mdps=(-61, -122, 92)
+enc rx_ms=93 mcu_us=369353307 A_counts=-388 B_counts=0
+imu rx_ms=109 mcu_us=369347654 acc_mg=(-6, 12, -1008) gyro_mdps=(-183, -31, 122)
+hwt101 rx_ms=125 mcu_ms=369372 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=125 mcu_us=369367652 acc_mg=(-4, 11, -1007) gyro_mdps=(-61, 0, 31)
+imu rx_ms=140 mcu_us=369387652 acc_mg=(-5, 9, -1006) gyro_mdps=(-92, -92, -31)
+imu rx_ms=171 mcu_us=369407653 acc_mg=(-5, 11, -1008) gyro_mdps=(-61, -153, 214)
+hwt101 rx_ms=171 mcu_ms=369420 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=187 mcu_us=369427652 acc_mg=(-4, 10, -1007) gyro_mdps=(0, -122, 92)
+enc rx_ms=203 mcu_us=369453307 A_counts=-388 B_counts=0
+imu rx_ms=203 mcu_us=369447652 acc_mg=(-4, 10, -1008) gyro_mdps=(-275, -122, 122)
+hwt101 rx_ms=218 mcu_ms=369472 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=234 mcu_us=369467652 acc_mg=(-4, 12, -1007) gyro_mdps=(-61, -153, 92)
+imu rx_ms=250 mcu_us=369487652 acc_mg=(-4, 10, -1007) gyro_mdps=(122, -183, 61)
+imu rx_ms=265 mcu_us=369507652 acc_mg=(-5, 10, -1009) gyro_mdps=(-92, -31, 61)
+hwt101 rx_ms=281 mcu_ms=369520 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=281 mcu_us=369527652 acc_mg=(-4, 10, -1008) gyro_mdps=(-92, -153, 92)
+enc rx_ms=296 mcu_us=369553307 A_counts=-388 B_counts=0
+imu rx_ms=312 mcu_us=369547652 acc_mg=(-4, 11, -1008) gyro_mdps=(-92, -153, -92)
+hwt101 rx_ms=328 mcu_ms=369572 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=328 mcu_us=369567652 acc_mg=(-4, 10, -1007) gyro_mdps=(61, -61, 244)
+imu rx_ms=343 mcu_us=369587677 acc_mg=(-4, 10, -1007) gyro_mdps=(-61, -61, 61)
+imu rx_ms=359 mcu_us=369607652 acc_mg=(-4, 12, -1006) gyro_mdps=(0, -31, 31)
+hwt101 rx_ms=375 mcu_ms=369620 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=390 mcu_us=369627652 acc_mg=(-5, 11, -1008) gyro_mdps=(0, -214, 183)
+enc rx_ms=406 mcu_us=369653332 A_counts=-388 B_counts=0
+imu rx_ms=406 mcu_us=369647652 acc_mg=(-4, 11, -1008) gyro_mdps=(-92, -92, -31)
+hwt101 rx_ms=421 mcu_ms=369672 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=421 mcu_us=369667652 acc_mg=(-6, 11, -1007) gyro_mdps=(-92, -183, 92)
+imu rx_ms=453 mcu_us=369687652 acc_mg=(-5, 11, -1009) gyro_mdps=(-275, -92, -61)
+imu rx_ms=468 mcu_us=369707652 acc_mg=(-5, 10, -1007) gyro_mdps=(-61, -122, 31)
+hwt101 rx_ms=484 mcu_ms=369720 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=484 mcu_us=369727652 acc_mg=(-6, 11, -1007) gyro_mdps=(-153, -153, 31)
+enc rx_ms=500 mcu_us=369753307 A_counts=-388 B_counts=0
+imu rx_ms=515 mcu_us=369747652 acc_mg=(-6, 11, -1007) gyro_mdps=(-92, -61, 92)
+hwt101 rx_ms=531 mcu_ms=369772 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=531 mcu_us=369767652 acc_mg=(-5, 11, -1007) gyro_mdps=(-92, -275, -31)
+imu rx_ms=546 mcu_us=369787652 acc_mg=(-5, 10, -1007) gyro_mdps=(-61, -153, 92)
+imu rx_ms=562 mcu_us=369807654 acc_mg=(-5, 10, -1008) gyro_mdps=(-183, -31, 61)
+hwt101 rx_ms=578 mcu_ms=369820 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=578 mcu_us=369827652 acc_mg=(-4, 11, -1007) gyro_mdps=(-122, -122, 214)
+enc rx_ms=609 mcu_us=369853307 A_counts=-388 B_counts=0
+imu rx_ms=609 mcu_us=369847652 acc_mg=(-4, 11, -1007) gyro_mdps=(214, -92, 0)
+hwt101 rx_ms=625 mcu_ms=369872 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=625 mcu_us=369877652 acc_mg=(-4, 10, -1006) gyro_mdps=(0, -61, 61)
+imu rx_ms=640 mcu_us=369887650 acc_mg=(-4, 10, -1006) gyro_mdps=(-92, -275, 31)
+imu rx_ms=671 mcu_us=369907650 acc_mg=(-5, 11, -1008) gyro_mdps=(31, -31, 153)
+hwt101 rx_ms=671 mcu_ms=369920 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=687 mcu_us=369927652 acc_mg=(-4, 10, -1008) gyro_mdps=(-122, -214, 275)
+enc rx_ms=703 mcu_us=369953307 A_counts=-388 B_counts=0
+imu rx_ms=703 mcu_us=369947652 acc_mg=(-5, 10, -1008) gyro_mdps=(-92, -122, -61)
+hwt101 rx_ms=734 mcu_ms=369972 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=734 mcu_us=369977652 acc_mg=(-5, 10, -1008) gyro_mdps=(214, -275, 0)
+imu rx_ms=750 mcu_us=369987650 acc_mg=(-5, 10, -1008) gyro_mdps=(-31, -92, 153)
+imu rx_ms=765 mcu_us=370007652 acc_mg=(-5, 10, -1008) gyro_mdps=(-92, -183, 61)
+hwt101 rx_ms=781 mcu_ms=370020 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=781 mcu_us=370027652 acc_mg=(-6, 10, -1008) gyro_mdps=(31, -92, 153)
+enc rx_ms=812 mcu_us=370053307 A_counts=-388 B_counts=0
+imu rx_ms=812 mcu_us=370047652 acc_mg=(-5, 11, -1007) gyro_mdps=(-31, -31, 31)
+hwt101 rx_ms=828 mcu_ms=370072 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=828 mcu_us=370067652 acc_mg=(-5, 10, -1006) gyro_mdps=(0, -92, -61)
+imu rx_ms=843 mcu_us=370087652 acc_mg=(-5, 11, -1007) gyro_mdps=(153, 31, 92)
+imu rx_ms=859 mcu_us=370107652 acc_mg=(-6, 10, -1007) gyro_mdps=(122, -92, 214)
+hwt101 rx_ms=875 mcu_ms=370120 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=875 mcu_us=370127652 acc_mg=(-4, 10, -1008) gyro_mdps=(-92, -61, -61)
+enc rx_ms=906 mcu_us=370153307 A_counts=-388 B_counts=0
+imu rx_ms=906 mcu_us=370147652 acc_mg=(-5, 10, -1007) gyro_mdps=(-92, -31, 122)
+hwt101 rx_ms=921 mcu_ms=370172 yaw_cdeg=3029 wz_mdps=0
+imu rx_ms=921 mcu_us=370167652 acc_mg=(-3, 10, -1008) gyro_mdps=(-183, -61, 31)
+imu rx_ms=953 mcu_us=370187652 acc_mg=(-5, 11, -1007) gyro_mdps=(0, -61, 92)
+imu rx_ms=968 mcu_us=370207652 acc_mg=(-5, 10, -1008) gyro_mdps=(92, -183, 153)
+hwt101 rx_ms=984 mcu_ms=370220 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=984 mcu_us=370227652 acc_mg=(-4, 10, -1008) gyro_mdps=(-122, 31, 183)
+enc rx_ms=1000 mcu_us=370253307 A_counts=-388 B_counts=0
+imu rx_ms=1015 mcu_us=370247677 acc_mg=(-5, 10, -1006) gyro_mdps=(-31, -92, 183)
+hwt101 rx_ms=1031 mcu_ms=370272 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1031 mcu_us=370267652 acc_mg=(-3, 10, -1008) gyro_mdps=(-122, -305, 122)
+imu rx_ms=1046 mcu_us=370287652 acc_mg=(-5, 11, -1007) gyro_mdps=(-92, -92, 92)
+imu rx_ms=1062 mcu_us=370307651 acc_mg=(-5, 11, -1008) gyro_mdps=(-92, -92, -31)
+hwt101 rx_ms=1078 mcu_ms=370320 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1078 mcu_us=370327652 acc_mg=(-5, 11, -1007) gyro_mdps=(31, -31, 0)
+enc rx_ms=1109 mcu_us=370353307 A_counts=-388 B_counts=0
+imu rx_ms=1109 mcu_us=370347652 acc_mg=(-5, 10, -1009) gyro_mdps=(61, -153, 153)
+hwt101 rx_ms=1125 mcu_ms=370372 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1125 mcu_us=370367652 acc_mg=(-6, 11, -1007) gyro_mdps=(31, -153, 61)
+imu rx_ms=1140 mcu_us=370387660 acc_mg=(-6, 10, -1008) gyro_mdps=(92, -31, -92)
+imu rx_ms=1171 mcu_us=370407652 acc_mg=(-5, 10, -1008) gyro_mdps=(122, -92, 92)
+hwt101 rx_ms=1171 mcu_ms=370420 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1187 mcu_us=370427652 acc_mg=(-4, 10, -1008) gyro_mdps=(-92, -122, -61)
+enc rx_ms=1203 mcu_us=370453307 A_counts=-388 B_counts=0
+imu rx_ms=1203 mcu_us=370447652 acc_mg=(-4, 10, -1008) gyro_mdps=(61, -92, 61)
+hwt101 rx_ms=1234 mcu_ms=370472 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1234 mcu_us=370477652 acc_mg=(-5, 10, -1007) gyro_mdps=(-92, -92, 305)
+imu rx_ms=1250 mcu_us=370487650 acc_mg=(-5, 10, -1007) gyro_mdps=(61, -92, -31)
+imu rx_ms=1265 mcu_us=370507650 acc_mg=(-5, 10, -1008) gyro_mdps=(92, -275, 92)
+hwt101 rx_ms=1281 mcu_ms=370524 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1281 mcu_us=370527650 acc_mg=(-4, 11, -1007) gyro_mdps=(-153, -92, 61)
+enc rx_ms=1296 mcu_us=370554290 A_counts=-388 B_counts=0
+imu rx_ms=1312 mcu_us=370547650 acc_mg=(-4, 10, -1008) gyro_mdps=(-92, -153, 183)
+hwt101 rx_ms=1328 mcu_ms=370572 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1328 mcu_us=370567650 acc_mg=(-4, 10, -1008) gyro_mdps=(-183, -183, 31)
+imu rx_ms=1343 mcu_us=370587652 acc_mg=(-5, 10, -1007) gyro_mdps=(-61, -183, 92)
+imu rx_ms=1359 mcu_us=370607652 acc_mg=(-4, 11, -1007) gyro_mdps=(-61, -61, 61)
+hwt101 rx_ms=1375 mcu_ms=370620 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1375 mcu_us=370627652 acc_mg=(-4, 11, -1007) gyro_mdps=(61, -92, 183)
+enc rx_ms=1406 mcu_us=370653307 A_counts=-388 B_counts=0
+imu rx_ms=1406 mcu_us=370647652 acc_mg=(-5, 10, -1008) gyro_mdps=(214, -92, 183)
+hwt101 rx_ms=1421 mcu_ms=370672 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1437 mcu_us=370667652 acc_mg=(-4, 11, -1007) gyro_mdps=(31, -275, -61)
+imu rx_ms=1453 mcu_us=370687652 acc_mg=(-4, 9, -1008) gyro_mdps=(0, -122, 61)
+imu rx_ms=1453 mcu_us=370707652 acc_mg=(-4, 10, -1008) gyro_mdps=(92, -153, 31)
+hwt101 rx_ms=1484 mcu_ms=370720 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1484 mcu_us=370727654 acc_mg=(-5, 12, -1008) gyro_mdps=(-92, -214, 122)
+enc rx_ms=1500 mcu_us=370753307 A_counts=-388 B_counts=0
+imu rx_ms=1515 mcu_us=370747652 acc_mg=(-4, 10, -1007) gyro_mdps=(-61, -153, 31)
+hwt101 rx_ms=1578 mcu_ms=370820 yaw_cdeg=3028 wz_mdps=0
+hwt101 rx_ms=1578 mcu_ms=370824 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1578 mcu_us=370827651 acc_mg=(-4, 10, -1009) gyro_mdps=(0, -122, 122)
+enc rx_ms=1609 mcu_us=370853307 A_counts=-388 B_counts=0
+imu rx_ms=1609 mcu_us=370847652 acc_mg=(-5, 11, -1007) gyro_mdps=(0, -275, 31)
+hwt101 rx_ms=1625 mcu_ms=370872 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1625 mcu_us=370867652 acc_mg=(-5, 10, -1007) gyro_mdps=(-122, 0, -92)
+imu rx_ms=1640 mcu_us=370887652 acc_mg=(-4, 11, -1008) gyro_mdps=(0, -214, 31)
+imu rx_ms=1671 mcu_us=370907677 acc_mg=(-4, 10, -1007) gyro_mdps=(183, -92, 122)
+hwt101 rx_ms=1671 mcu_ms=370920 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1687 mcu_us=370927652 acc_mg=(-5, 10, -1008) gyro_mdps=(31, 31, 275)
+enc rx_ms=1703 mcu_us=370953307 A_counts=-388 B_counts=0
+imu rx_ms=1703 mcu_us=370947653 acc_mg=(-5, 11, -1007) gyro_mdps=(-122, -61, -31)
+hwt101 rx_ms=1734 mcu_ms=370972 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1734 mcu_us=370967652 acc_mg=(-4, 10, -1008) gyro_mdps=(-214, -153, 214)
+imu rx_ms=1750 mcu_us=370987652 acc_mg=(-5, 10, -1007) gyro_mdps=(183, -122, 122)
+imu rx_ms=1765 mcu_us=371007652 acc_mg=(-5, 11, -1007) gyro_mdps=(-275, -183, 92)
+hwt101 rx_ms=1781 mcu_ms=371020 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1781 mcu_us=371027652 acc_mg=(-5, 11, -1008) gyro_mdps=(92, 0, -31)
+enc rx_ms=1796 mcu_us=371053307 A_counts=-388 B_counts=0
+imu rx_ms=1812 mcu_us=371047652 acc_mg=(-5, 10, -1008) gyro_mdps=(-92, -61, 61)
+hwt101 rx_ms=1828 mcu_ms=371072 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1828 mcu_us=371067654 acc_mg=(-6, 9, -1008) gyro_mdps=(-92, 61, 122)
+imu rx_ms=1843 mcu_us=371087652 acc_mg=(-4, 10, -1008) gyro_mdps=(-31, -122, -31)
+imu rx_ms=1875 mcu_us=371107652 acc_mg=(-5, 11, -1007) gyro_mdps=(-31, -153, -122)
+hwt101 rx_ms=1875 mcu_ms=371120 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1890 mcu_us=371127655 acc_mg=(-5, 10, -1007) gyro_mdps=(-61, -61, 244)
+enc rx_ms=1906 mcu_us=371153307 A_counts=-388 B_counts=0
+imu rx_ms=1906 mcu_us=371147652 acc_mg=(-5, 10, -1007) gyro_mdps=(-31, 61, 0)
+hwt101 rx_ms=1921 mcu_ms=371172 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1937 mcu_us=371167652 acc_mg=(-4, 11, -1007) gyro_mdps=(0, 31, 122)
+imu rx_ms=1953 mcu_us=371187652 acc_mg=(-5, 9, -1008) gyro_mdps=(61, -336, 92)
+imu rx_ms=1953 mcu_us=371207652 acc_mg=(-4, 11, -1008) gyro_mdps=(122, -153, 31)
+hwt101 rx_ms=1984 mcu_ms=371220 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=1984 mcu_us=371227652 acc_mg=(-5, 10, -1007) gyro_mdps=(-214, -153, 92)
+enc rx_ms=2000 mcu_us=371253307 A_counts=-388 B_counts=0
+imu rx_ms=2015 mcu_us=371247652 acc_mg=(-5, 11, -1007) gyro_mdps=(92, -122, 122)
+hwt101 rx_ms=2031 mcu_ms=371272 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2031 mcu_us=371277652 acc_mg=(-5, 11, -1007) gyro_mdps=(-31, -122, 0)
+imu rx_ms=2046 mcu_us=371287650 acc_mg=(-5, 11, -1007) gyro_mdps=(0, -183, 31)
+imu rx_ms=2062 mcu_us=371307650 acc_mg=(-5, 11, -1008) gyro_mdps=(-153, 31, 61)
+hwt101 rx_ms=2078 mcu_ms=371320 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2078 mcu_us=371327652 acc_mg=(-6, 10, -1007) gyro_mdps=(0, -275, 31)
+enc rx_ms=2109 mcu_us=371353307 A_counts=-388 B_counts=0
+imu rx_ms=2109 mcu_us=371347652 acc_mg=(-5, 10, -1006) gyro_mdps=(-31, -122, 0)
+hwt101 rx_ms=2125 mcu_ms=371372 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2125 mcu_us=371367652 acc_mg=(-6, 10, -1006) gyro_mdps=(122, 0, 92)
+imu rx_ms=2140 mcu_us=371387662 acc_mg=(-4, 10, -1008) gyro_mdps=(-214, -153, -31)
+imu rx_ms=2156 mcu_us=371407652 acc_mg=(-4, 10, -1007) gyro_mdps=(-244, -122, 0)
+hwt101 rx_ms=2171 mcu_ms=371424 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2187 mcu_us=371427651 acc_mg=(-5, 10, -1007) gyro_mdps=(-92, -92, 61)
+enc rx_ms=2203 mcu_us=371454290 A_counts=-388 B_counts=0
+imu rx_ms=2203 mcu_us=371447650 acc_mg=(-5, 9, -1007) gyro_mdps=(122, -214, 183)
+hwt101 rx_ms=2218 mcu_ms=371472 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2234 mcu_us=371467651 acc_mg=(-4, 11, -1008) gyro_mdps=(61, -183, 0)
+imu rx_ms=2250 mcu_us=371487652 acc_mg=(-4, 10, -1007) gyro_mdps=(0, -92, 61)
+imu rx_ms=2265 mcu_us=371507652 acc_mg=(-5, 12, -1006) gyro_mdps=(122, -214, 31)
+hwt101 rx_ms=2281 mcu_ms=371520 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2281 mcu_us=371527652 acc_mg=(-5, 10, -1007) gyro_mdps=(-31, -92, 31)
+enc rx_ms=2296 mcu_us=371553307 A_counts=-388 B_counts=0
+imu rx_ms=2312 mcu_us=371547652 acc_mg=(-5, 10, -1008) gyro_mdps=(-183, -92, 31)
+hwt101 rx_ms=2328 mcu_ms=371572 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2328 mcu_us=371567677 acc_mg=(-5, 11, -1007) gyro_mdps=(-61, -31, 122)
+imu rx_ms=2343 mcu_us=371587652 acc_mg=(-6, 10, -1008) gyro_mdps=(153, -275, 92)
+imu rx_ms=2359 mcu_us=371607652 acc_mg=(-5, 10, -1008) gyro_mdps=(-61, -275, 153)
+hwt101 rx_ms=2375 mcu_ms=371620 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2390 mcu_us=371627652 acc_mg=(-5, 10, -1007) gyro_mdps=(-92, -214, 92)
+enc rx_ms=2406 mcu_us=371653310 A_counts=-388 B_counts=0
+imu rx_ms=2406 mcu_us=371647652 acc_mg=(-4, 10, -1009) gyro_mdps=(31, -61, 61)
+hwt101 rx_ms=2421 mcu_ms=371672 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2421 mcu_us=371667652 acc_mg=(-5, 10, -1007) gyro_mdps=(61, -183, -61)
+imu rx_ms=2453 mcu_us=371687652 acc_mg=(-4, 10, -1008) gyro_mdps=(-122, -61, 31)
+imu rx_ms=2468 mcu_us=371707652 acc_mg=(-5, 10, -1007) gyro_mdps=(31, 92, 31)
+hwt101 rx_ms=2484 mcu_ms=371720 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2484 mcu_us=371727652 acc_mg=(-5, 11, -1008) gyro_mdps=(-122, -92, -92)
+enc rx_ms=2500 mcu_us=371753307 A_counts=-388 B_counts=0
+imu rx_ms=2515 mcu_us=371747652 acc_mg=(-5, 11, -1008) gyro_mdps=(92, -122, 31)
+hwt101 rx_ms=2531 mcu_ms=371772 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2531 mcu_us=371767652 acc_mg=(-4, 12, -1008) gyro_mdps=(-31, -92, 61)
+imu rx_ms=2546 mcu_us=371787652 acc_mg=(-4, 10, -1006) gyro_mdps=(-31, -92, 31)
+imu rx_ms=2562 mcu_us=371807652 acc_mg=(-4, 11, -1008) gyro_mdps=(31, -61, 275)
+hwt101 rx_ms=2578 mcu_ms=371820 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2578 mcu_us=371827652 acc_mg=(-5, 9, -1007) gyro_mdps=(-92, -61, 122)
+enc rx_ms=2609 mcu_us=371853307 A_counts=-388 B_counts=0
+imu rx_ms=2609 mcu_us=371847652 acc_mg=(-5, 10, -1007) gyro_mdps=(-92, -244, -61)
+hwt101 rx_ms=2625 mcu_ms=371872 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2625 mcu_us=371867652 acc_mg=(-4, 11, -1007) gyro_mdps=(-92, -275, 31)
+imu rx_ms=2640 mcu_us=371887652 acc_mg=(-3, 12, -1007) gyro_mdps=(183, 0, -92)
+imu rx_ms=2671 mcu_us=371907652 acc_mg=(-4, 10, -1007) gyro_mdps=(-31, -122, 31)
+hwt101 rx_ms=2671 mcu_ms=371920 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2687 mcu_us=371927652 acc_mg=(-5, 11, -1007) gyro_mdps=(-214, -92, 153)
+enc rx_ms=2703 mcu_us=371953307 A_counts=-388 B_counts=0
+imu rx_ms=2703 mcu_us=371947652 acc_mg=(-5, 10, -1007) gyro_mdps=(-122, -305, -92)
+hwt101 rx_ms=2734 mcu_ms=371972 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2734 mcu_us=371967652 acc_mg=(-6, 11, -1007) gyro_mdps=(122, -61, 122)
+imu rx_ms=2750 mcu_us=371987654 acc_mg=(-5, 10, -1009) gyro_mdps=(0, -61, 0)
+imu rx_ms=2765 mcu_us=372007652 acc_mg=(-5, 10, -1007) gyro_mdps=(-61, -92, -61)
+hwt101 rx_ms=2781 mcu_ms=372020 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2781 mcu_us=372027652 acc_mg=(-4, 10, -1007) gyro_mdps=(0, -153, -153)
+enc rx_ms=2796 mcu_us=372053308 A_counts=-388 B_counts=0
+imu rx_ms=2812 mcu_us=372047652 acc_mg=(-4, 9, -1008) gyro_mdps=(-92, -31, -31)
+hwt101 rx_ms=2828 mcu_ms=372072 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2828 mcu_us=372067652 acc_mg=(-4, 10, -1008) gyro_mdps=(-183, 0, 61)
+imu rx_ms=2843 mcu_us=372087652 acc_mg=(-4, 11, -1008) gyro_mdps=(61, -214, 61)
+imu rx_ms=2859 mcu_us=372107652 acc_mg=(-5, 10, -1008) gyro_mdps=(-153, -244, 0)
+hwt101 rx_ms=2875 mcu_ms=372120 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2890 mcu_us=372127652 acc_mg=(-3, 10, -1007) gyro_mdps=(-183, -61, 122)
+enc rx_ms=2906 mcu_us=372153307 A_counts=-388 B_counts=0
+imu rx_ms=2906 mcu_us=372147652 acc_mg=(-6, 11, -1007) gyro_mdps=(61, -122, 122)
+hwt101 rx_ms=2921 mcu_ms=372172 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2937 mcu_us=372167652 acc_mg=(-5, 10, -1008) gyro_mdps=(0, 31, 122)
+imu rx_ms=2953 mcu_us=372187652 acc_mg=(-5, 10, -1006) gyro_mdps=(-61, -92, 31)
+imu rx_ms=2968 mcu_us=372207652 acc_mg=(-4, 11, -1008) gyro_mdps=(31, -244, 0)
+hwt101 rx_ms=2984 mcu_ms=372220 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=2984 mcu_us=372227677 acc_mg=(-4, 10, -1008) gyro_mdps=(0, -214, -61)
+enc rx_ms=3000 mcu_us=372253310 A_counts=-388 B_counts=0
+imu rx_ms=3015 mcu_us=372247652 acc_mg=(-4, 11, -1007) gyro_mdps=(0, -122, -31)
+hwt101 rx_ms=3078 mcu_ms=372320 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=3078 mcu_us=372317655 acc_mg=(-5, 10, -1008) gyro_mdps=(-31, -244, 153)
+imu rx_ms=3078 mcu_us=372327650 acc_mg=(-4, 12, -1008) gyro_mdps=(-31, 61, 92)
+enc rx_ms=3109 mcu_us=372354290 A_counts=-388 B_counts=0
+imu rx_ms=3109 mcu_us=372347650 acc_mg=(-6, 10, -1008) gyro_mdps=(61, 61, 153)
+hwt101 rx_ms=3125 mcu_ms=372372 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=3125 mcu_us=372367651 acc_mg=(-6, 10, -1007) gyro_mdps=(0, -214, 0)
+imu rx_ms=3140 mcu_us=372387652 acc_mg=(-5, 12, -1009) gyro_mdps=(-61, 0, 61)
+imu rx_ms=3171 mcu_us=372407652 acc_mg=(-4, 12, -1007) gyro_mdps=(-31, -183, 183)
+hwt101 rx_ms=3171 mcu_ms=372420 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=3187 mcu_us=372427652 acc_mg=(-4, 10, -1007) gyro_mdps=(-31, -214, 183)
+enc rx_ms=3203 mcu_us=372453309 A_counts=-388 B_counts=0
+imu rx_ms=3203 mcu_us=372447654 acc_mg=(-5, 10, -1007) gyro_mdps=(-61, -122, 0)
+hwt101 rx_ms=3234 mcu_ms=372472 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=3234 mcu_us=372467652 acc_mg=(-6, 11, -1008) gyro_mdps=(-122, -153, 31)
+imu rx_ms=3250 mcu_us=372487652 acc_mg=(-5, 10, -1008) gyro_mdps=(0, -153, 92)
+imu rx_ms=3265 mcu_us=372507652 acc_mg=(-4, 10, -1007) gyro_mdps=(0, -122, 153)
+hwt101 rx_ms=3281 mcu_ms=372520 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=3281 mcu_us=372527652 acc_mg=(-5, 11, -1008) gyro_mdps=(-183, -61, 183)
+enc rx_ms=3296 mcu_us=372553307 A_counts=-388 B_counts=0
+imu rx_ms=3312 mcu_us=372547652 acc_mg=(-5, 10, -1006) gyro_mdps=(31, -183, 31)
+hwt101 rx_ms=3312 mcu_ms=372572 yaw_cdeg=3028 wz_mdps=0
+imu rx_ms=3328 mcu_us=372567652 acc_mg=(-4, 10, -1007) gyro_mdps=(61, -153, 61)
+imu rx_ms=3343 mcu_us=372587652 acc_mg=(-4, 11, -1007) gyro_mdps=(92, -92, 244)
+imu rx_ms=3359 mcu_us=372607652 acc_mg=(-5, 11, -1007) gyro_mdps=(-275, -92, 31)
+hwt101 rx_ms=3375 mcu_ms=372620 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=3390 mcu_us=372627652 acc_mg=(-5, 11, -1008) gyro_mdps=(-31, -244, 0)
+enc rx_ms=3406 mcu_us=372653307 A_counts=-388 B_counts=0
+imu rx_ms=3406 mcu_us=372647654 acc_mg=(-4, 11, -1009) gyro_mdps=(-61, -305, 61)
+hwt101 rx_ms=3421 mcu_ms=372672 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=3437 mcu_us=372667652 acc_mg=(-5, 11, -1009) gyro_mdps=(0, -153, 0)
+imu rx_ms=3453 mcu_us=372687652 acc_mg=(-5, 10, -1009) gyro_mdps=(61, 31, 122)
+imu rx_ms=3468 mcu_us=372707652 acc_mg=(-5, 9, -1007) gyro_mdps=(-92, -305, 31)
+hwt101 rx_ms=3484 mcu_ms=372720 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=3484 mcu_us=372727652 acc_mg=(-4, 11, -1008) gyro_mdps=(0, -183, 183)
+enc rx_ms=3500 mcu_us=372753307 A_counts=-388 B_counts=0
+imu rx_ms=3515 mcu_us=372747652 acc_mg=(-4, 10, -1006) gyro_mdps=(61, -244, 244)
+hwt101 rx_ms=3531 mcu_ms=372772 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=3531 mcu_us=372767652 acc_mg=(-5, 11, -1007) gyro_mdps=(-61, -305, 183)
+imu rx_ms=3546 mcu_us=372787652 acc_mg=(-5, 11, -1008) gyro_mdps=(-61, -275, 122)
+imu rx_ms=3562 mcu_us=372807652 acc_mg=(-6, 10, -1008) gyro_mdps=(61, -31, -61)
+hwt101 rx_ms=3578 mcu_ms=372820 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=3593 mcu_us=372827652 acc_mg=(-4, 10, -1007) gyro_mdps=(-92, -275, 122)
+enc rx_ms=3609 mcu_us=372853307 A_counts=-388 B_counts=0
+imu rx_ms=3609 mcu_us=372847652 acc_mg=(-4, 11, -1007) gyro_mdps=(-122, -214, 61)
+hwt101 rx_ms=3625 mcu_ms=372872 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=3625 mcu_us=372867652 acc_mg=(-5, 11, -1008) gyro_mdps=(31, -183, 92)
+imu rx_ms=3640 mcu_us=372887677 acc_mg=(-5, 10, -1007) gyro_mdps=(31, -122, 92)
+imu rx_ms=3656 mcu_us=372907652 acc_mg=(-5, 10, -1006) gyro_mdps=(-92, -183, -61)
+hwt101 rx_ms=3671 mcu_ms=372924 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=3687 mcu_us=372927650 acc_mg=(-5, 10, -1007) gyro_mdps=(-31, -214, 31)
+enc rx_ms=3703 mcu_us=372954290 A_counts=-388 B_counts=0
+imu rx_ms=3703 mcu_us=372947650 acc_mg=(-4, 10, -1007) gyro_mdps=(31, -214, -61)
+hwt101 rx_ms=3734 mcu_ms=372972 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=3734 mcu_us=372967651 acc_mg=(-4, 11, -1008) gyro_mdps=(92, -122, 122)
+imu rx_ms=3750 mcu_us=372987652 acc_mg=(-5, 12, -1009) gyro_mdps=(61, -244, 92)
+imu rx_ms=3750 mcu_us=373007652 acc_mg=(-5, 10, -1006) gyro_mdps=(61, -122, 0)
+hwt101 rx_ms=3781 mcu_ms=373020 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=3781 mcu_us=373027652 acc_mg=(-5, 11, -1007) gyro_mdps=(0, -153, 31)
+enc rx_ms=3812 mcu_us=373053307 A_counts=-388 B_counts=0
+imu rx_ms=3812 mcu_us=373047652 acc_mg=(-5, 10, -1008) gyro_mdps=(-122, -183, 31)
+hwt101 rx_ms=3812 mcu_ms=373072 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=3828 mcu_us=373067652 acc_mg=(-5, 10, -1008) gyro_mdps=(-214, 153, 122)
+imu rx_ms=3843 mcu_us=373087652 acc_mg=(-7, 10, -1006) gyro_mdps=(-92, -92, 31)
+imu rx_ms=3859 mcu_us=373107652 acc_mg=(-5, 11, -1008) gyro_mdps=(31, -214, 153)
+hwt101 rx_ms=3875 mcu_ms=373120 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=3890 mcu_us=373127652 acc_mg=(-5, 10, -1008) gyro_mdps=(183, -92, 92)
+enc rx_ms=3906 mcu_us=373153307 A_counts=-388 B_counts=0
+imu rx_ms=3906 mcu_us=373147652 acc_mg=(-5, 10, -1007) gyro_mdps=(61, -183, 61)
+hwt101 rx_ms=3921 mcu_ms=373172 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=3921 mcu_us=373167652 acc_mg=(-5, 10, -1008) gyro_mdps=(-61, -153, 92)
+imu rx_ms=3953 mcu_us=373187652 acc_mg=(-5, 11, -1008) gyro_mdps=(0, -61, 61)
+imu rx_ms=3968 mcu_us=373207652 acc_mg=(-5, 10, -1008) gyro_mdps=(-31, -92, 61)
+hwt101 rx_ms=3984 mcu_ms=373220 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=3984 mcu_us=373227652 acc_mg=(-6, 11, -1008) gyro_mdps=(31, -61, 61)
+enc rx_ms=4000 mcu_us=373253307 A_counts=-388 B_counts=0
+imu rx_ms=4015 mcu_us=373247652 acc_mg=(-5, 11, -1007) gyro_mdps=(92, -92, 31)
+hwt101 rx_ms=4031 mcu_ms=373272 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4031 mcu_us=373267652 acc_mg=(-4, 10, -1008) gyro_mdps=(-92, -31, 122)
+imu rx_ms=4046 mcu_us=373287652 acc_mg=(-5, 10, -1007) gyro_mdps=(-122, -153, 183)
+imu rx_ms=4062 mcu_us=373307654 acc_mg=(-4, 11, -1007) gyro_mdps=(0, -31, 92)
+hwt101 rx_ms=4078 mcu_ms=373320 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4078 mcu_us=373327650 acc_mg=(-4, 12, -1008) gyro_mdps=(-31, -92, -92)
+enc rx_ms=4109 mcu_us=373354290 A_counts=-388 B_counts=0
+imu rx_ms=4109 mcu_us=373347650 acc_mg=(-4, 12, -1008) gyro_mdps=(0, -275, 0)
+hwt101 rx_ms=4125 mcu_ms=373372 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4125 mcu_us=373367653 acc_mg=(-5, 11, -1008) gyro_mdps=(122, -122, 92)
+imu rx_ms=4140 mcu_us=373387652 acc_mg=(-4, 10, -1008) gyro_mdps=(-153, -61, 153)
+imu rx_ms=4156 mcu_us=373407652 acc_mg=(-5, 11, -1008) gyro_mdps=(0, -61, 31)
+hwt101 rx_ms=4171 mcu_ms=373420 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4187 mcu_us=373427652 acc_mg=(-5, 11, -1007) gyro_mdps=(-61, -92, 183)
+enc rx_ms=4203 mcu_us=373453307 A_counts=-388 B_counts=0
+imu rx_ms=4203 mcu_us=373447652 acc_mg=(-4, 10, -1008) gyro_mdps=(92, -214, 31)
+hwt101 rx_ms=4234 mcu_ms=373472 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4234 mcu_us=373467652 acc_mg=(-5, 10, -1007) gyro_mdps=(0, -183, 0)
+imu rx_ms=4250 mcu_us=373487652 acc_mg=(-4, 10, -1009) gyro_mdps=(-31, -31, 0)
+imu rx_ms=4265 mcu_us=373507652 acc_mg=(-5, 9, -1008) gyro_mdps=(0, 0, 0)
+hwt101 rx_ms=4281 mcu_ms=373520 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4281 mcu_us=373527652 acc_mg=(-4, 11, -1008) gyro_mdps=(0, -61, 92)
+enc rx_ms=4296 mcu_us=373553307 A_counts=-388 B_counts=0
+imu rx_ms=4312 mcu_us=373547677 acc_mg=(-5, 10, -1008) gyro_mdps=(-31, 0, 153)
+hwt101 rx_ms=4328 mcu_ms=373572 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4328 mcu_us=373567652 acc_mg=(-6, 9, -1007) gyro_mdps=(244, 0, 183)
+imu rx_ms=4343 mcu_us=373587652 acc_mg=(-5, 10, -1008) gyro_mdps=(-92, -92, 153)
+imu rx_ms=4359 mcu_us=373607652 acc_mg=(-3, 10, -1007) gyro_mdps=(-61, -122, 92)
+hwt101 rx_ms=4375 mcu_ms=373620 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4390 mcu_us=373627653 acc_mg=(-4, 10, -1007) gyro_mdps=(61, -183, 61)
+enc rx_ms=4406 mcu_us=373653307 A_counts=-388 B_counts=0
+imu rx_ms=4406 mcu_us=373647652 acc_mg=(-5, 11, -1008) gyro_mdps=(-31, -61, 61)
+hwt101 rx_ms=4421 mcu_ms=373672 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4421 mcu_us=373667652 acc_mg=(-5, 12, -1007) gyro_mdps=(-183, -153, -61)
+imu rx_ms=4453 mcu_us=373687652 acc_mg=(-4, 10, -1007) gyro_mdps=(-31, -92, -92)
+imu rx_ms=4453 mcu_us=373707652 acc_mg=(-5, 10, -1007) gyro_mdps=(275, 0, 0)
+hwt101 rx_ms=4484 mcu_ms=373720 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4484 mcu_us=373727652 acc_mg=(-5, 10, -1007) gyro_mdps=(-153, -122, 153)
+enc rx_ms=4500 mcu_us=373753307 A_counts=-388 B_counts=0
+imu rx_ms=4515 mcu_us=373747652 acc_mg=(-4, 10, -1007) gyro_mdps=(-153, -31, 61)
+hwt101 rx_ms=4578 mcu_ms=373820 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4578 mcu_us=373817652 acc_mg=(-4, 10, -1008) gyro_mdps=(0, -122, -31)
+imu rx_ms=4593 mcu_us=373827650 acc_mg=(-4, 10, -1008) gyro_mdps=(-31, -153, 61)
+enc rx_ms=4609 mcu_us=373854290 A_counts=-388 B_counts=0
+imu rx_ms=4609 mcu_us=373847650 acc_mg=(-6, 11, -1007) gyro_mdps=(-122, 31, 244)
+hwt101 rx_ms=4625 mcu_ms=373872 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4625 mcu_us=373867650 acc_mg=(-5, 11, -1009) gyro_mdps=(31, -61, 92)
+imu rx_ms=4640 mcu_us=373887652 acc_mg=(-5, 10, -1007) gyro_mdps=(-61, 0, 122)
+imu rx_ms=4671 mcu_us=373907652 acc_mg=(-4, 11, -1008) gyro_mdps=(61, -183, 122)
+hwt101 rx_ms=4671 mcu_ms=373920 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4687 mcu_us=373927651 acc_mg=(-6, 10, -1007) gyro_mdps=(-92, 31, 214)
+enc rx_ms=4703 mcu_us=373954290 A_counts=-388 B_counts=0
+imu rx_ms=4703 mcu_us=373947650 acc_mg=(-5, 11, -1007) gyro_mdps=(92, -153, 214)
+hwt101 rx_ms=4734 mcu_ms=373972 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4734 mcu_us=373967650 acc_mg=(-5, 11, -1007) gyro_mdps=(92, -92, -153)
+imu rx_ms=4750 mcu_us=373987652 acc_mg=(-5, 11, -1006) gyro_mdps=(61, -305, 0)
+imu rx_ms=4765 mcu_us=374007652 acc_mg=(-5, 11, -1007) gyro_mdps=(-61, -153, -122)
+hwt101 rx_ms=4781 mcu_ms=374020 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4781 mcu_us=374027652 acc_mg=(-5, 11, -1007) gyro_mdps=(-61, -31, 122)
+enc rx_ms=4812 mcu_us=374053307 A_counts=-388 B_counts=0
+imu rx_ms=4812 mcu_us=374047652 acc_mg=(-7, 10, -1006) gyro_mdps=(0, -153, -31)
+hwt101 rx_ms=4828 mcu_ms=374072 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4828 mcu_us=374077652 acc_mg=(-4, 10, -1006) gyro_mdps=(0, -122, 31)
+imu rx_ms=4843 mcu_us=374087652 acc_mg=(-4, 10, -1006) gyro_mdps=(-153, -244, 61)
+imu rx_ms=4859 mcu_us=374107650 acc_mg=(-5, 11, -1007) gyro_mdps=(31, -153, 0)
+hwt101 rx_ms=4875 mcu_ms=374120 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4890 mcu_us=374127652 acc_mg=(-6, 11, -1008) gyro_mdps=(-92, -122, 214)
+enc rx_ms=4906 mcu_us=374153307 A_counts=-388 B_counts=0
+imu rx_ms=4906 mcu_us=374147652 acc_mg=(-5, 10, -1008) gyro_mdps=(-31, -183, 0)
+hwt101 rx_ms=4921 mcu_ms=374172 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4937 mcu_us=374177652 acc_mg=(-4, 11, -1007) gyro_mdps=(31, -153, -61)
+imu rx_ms=4953 mcu_us=374187650 acc_mg=(-4, 11, -1007) gyro_mdps=(92, -244, 0)
+imu rx_ms=4953 mcu_us=374207675 acc_mg=(-5, 10, -1006) gyro_mdps=(31, -122, 122)
+hwt101 rx_ms=4984 mcu_ms=374220 yaw_cdeg=3027 wz_mdps=0
+imu rx_ms=4984 mcu_us=374227652 acc_mg=(-5, 12, -1008) gyro_mdps=(-61, -92, 61)
+enc rx_ms=5000 mcu_us=374253307 A_counts=-388 B_counts=0
+capture enc samples=51 covered=True max_gap_ms=110
+capture hwt101 samples=98 covered=True max_gap_ms=100 yaw_delta_deg=-0.02
+capture imu samples=241 covered=True max_gap_ms=80
+frames good=499 lost_by_seq=0 (0.00%) crc_err=0 skipped=0 bad_msg=0 in 5.1s; by type TLM_STATE=101 PARAM_VALUE=1 CMD_ACK=5 TLM_IMU=242 TLM_ENCODER=51 TLM_HWT101=99
