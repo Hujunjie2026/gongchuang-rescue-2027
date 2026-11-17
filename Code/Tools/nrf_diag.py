@@ -81,7 +81,8 @@ class RowReceiver:
 STREAMS = {"imu": 1, "tof": 2, "enc": 4, "health": 8}
 PROFILES = {"low": 1, "mid": 2, "high": 3, "snapshot": 4}
 NAMES = {nm.TLM_STATE: "state", nm.TLM_IMU: "imu", nm.TLM_TOF_ROW: "tof_grid",
-         nm.TLM_ENCODER: "enc", nm.TLM_HEALTH: "health", nm.TLM_WDG: "wdg"}
+         nm.TLM_ENCODER: "enc", nm.TLM_HEALTH: "health", nm.TLM_WDG: "wdg",
+         nm.TLM_HWT101: "hwt101"}
 CAPABILITY_ID = 0x00F0
 LEASE_RENEW_S = 1.5  # 固件租期 3 秒，留半个租期处理应答丢失
 STATE_WAIT_S = 2.0   # 连续 2 秒没有基础状态时无法确定是否允许请求
@@ -98,6 +99,7 @@ class Diagnostics:
     received: dict[int, float] = field(default_factory=dict)
     fresh: Counter[int] = field(default_factory=Counter)
     resets: int = 0
+    previous_encoder: tuple[int, ...] | None = None  # 上一个有效时标，差分求轮速
     max_state_gap: float = 0.0
 
     def feed(self, mid: int, fields: tuple[int, ...], now: float) -> None:
@@ -107,13 +109,15 @@ class Diagnostics:
         last = self.latest.get(mid)
         if mid == nm.TLM_STATE and last is not None:
             self.max_state_gap = max(self.max_state_gap, now - self.received[mid])
-            if fields[0] != last[0] and not _advances(fields[0], last[0]):
-                # 正常 ms 回绕不触发；遇到重启丢弃跨启动周期不可比较的时间戳与缓存行。
-                self.resets += 1
+            reboot = fields[0] != last[0] and not _advances(fields[0], last[0])
+            if reboot or fields[1] != last[1]:
+                # 清除前一模式的残行、速度基准和样本；回绕不算重启，调试转比赛也不算重启。
+                self.resets += int(reboot)
                 self.tof.discard()
                 self.tof.seq, self.grid = None, None
                 self.latest.clear()
                 self.received.clear()
+                self.previous_encoder = None
                 last = None
         if mid == nm.TLM_TOF_ROW:
             grid = self.tof.feed(fields[0], fields[1], fields[2:], now)
@@ -122,6 +126,8 @@ class Diagnostics:
             self.grid = grid
         elif last is not None and not _advances(fields[0], last[0]):
             return
+        if mid == nm.TLM_ENCODER:
+            self.previous_encoder = last
         self.latest[mid] = fields
         self.received[mid] = now
         self.fresh[mid] += 1
@@ -347,3 +353,89 @@ def run_diagnostics(link: Link, profile: str, mask: int, seconds: float) -> bool
             # 无数据仍有测量价值，但断链、清租失败或重启都不应继续加负载。
             break
     return ok
+
+
+def run_all(link: Link, seconds: float, passive: bool = False) -> bool:
+    """实时显示全部器件；seconds 为正数；passive 在赛前调试状态也禁止查询和订阅。"""
+    from device_view import render_devices
+
+    data = Diagnostics()
+    with link.lock:
+        link.diagnostics = data
+        link.monitor_debug_only = True
+    ready_until = time.monotonic() + STATE_WAIT_S
+    deadline = None
+    next_report = next_renew = 0.0
+    started = subscribed = stopped = False
+    try:
+        while True:
+            now = time.monotonic()
+            with link.lock:
+                state = data.latest.get(nm.TLM_STATE)
+                stamp = data.received.get(nm.TLM_STATE)
+                data.tof.expire(now)
+                reset = data.resets != 0
+            if state is None or stamp is None:
+                if now >= ready_until:
+                    print("no fresh TLM_STATE; link unconfirmed")
+                    return False
+                time.sleep(0.01)
+                continue
+            if reset or now - stamp >= STATE_WAIT_S:
+                print("monitor stopped: reboot or no recent TLM_STATE")
+                return False
+            if deadline is None:
+                deadline = now + seconds
+            if state[1] != 0:
+                # 比赛锁不可在本次启动中退出；固件负责撤销旧租约，PC 不再发停订。
+                subscribed = False
+            elif not passive and not started:
+                _, _, reply = link.send_cmd(nm.PARAM_GET, CAPABILITY_ID)
+                with link.lock:
+                    mode = data.latest[nm.TLM_STATE][1]
+                if mode != 0:
+                    continue
+                issue = capability_issue(mode, reply)
+                if issue:
+                    print(issue)
+                    return False
+                started = True
+            if not passive and state[1] == 0 and now < deadline and now >= next_renew:
+                # ACK 丢失时车上也可能已订阅，因此在发送前记账，退出时尽力停订。
+                subscribed = True
+                if not _subscribe(link, sum(STREAMS.values()), PROFILES["mid"]):
+                    with link.lock:
+                        if data.latest[nm.TLM_STATE][1] != 0:
+                            continue
+                    return False
+                next_renew = time.monotonic() + LEASE_RENEW_S
+            if now >= next_report or now >= deadline:
+                with link.lock:
+                    lines = render_devices(data, time.monotonic())
+                print("\n".join(lines), flush=True)
+                next_report = now + 1.0
+            if now >= deadline:
+                # 调试订阅即使所有外接传感器未装，主控仍能回传硬件计数器/健康报文；
+                # 已有订阅确认但全程只有状态广播，不应算作已收到诊断数据。
+                if subscribed:
+                    with link.lock:
+                        delivered = any(data.fresh[mid] for mid in (nm.TLM_IMU, nm.TLM_TOF_ROW,
+                                        nm.TLM_ENCODER, nm.TLM_HEALTH, nm.TLM_WDG))
+                    if not delivered:
+                        print("subscription acknowledged, but no diagnostic sample received")
+                        return False
+                break
+            time.sleep(0.02)
+    finally:
+        try:
+            with link.lock:
+                state = data.latest.get(nm.TLM_STATE)
+                fresh = time.monotonic() - data.received.get(nm.TLM_STATE, float("-inf")) < STATE_WAIT_S
+            # 断链时让车上 3 秒租约自然到期，不能依据旧的调试模式继续发包。
+            stopped = not subscribed or bool(state and fresh and not data.resets
+                                              and (state[1] != 0 or _subscribe(link, 0, 0)))
+        finally:
+            with link.lock:
+                link.diagnostics = None
+                link.monitor_debug_only = False
+    return stopped

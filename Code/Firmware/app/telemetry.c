@@ -498,8 +498,8 @@ static void telemetry_task(void *argument)
 
         // 等 IRQ（收到包）或到发遥测的时刻；超时后也取一次 FIFO，IRQ 漏了也不会丢包
         int32_t wait = (int32_t)(due - before_wait);
-        // 平时仍按原来的状态周期休眠；只有订阅生效时缩短等待，绝不连续灌满发射 FIFO。
-        if (!nrf_diag_active(before_wait))
+        // 比赛固定下行和调试订阅均按短时隙发送；空闲调试仍按状态周期休眠。
+        if (!nrf_diag_active(before_wait) && safety_mode() != MODE_MATCH)
         {
             // 即使本轮总是恰好发状态包，也刷新空闲基准，避免 32 位时间半周期歧义。
             next_diag = before_wait;
@@ -548,12 +548,14 @@ static void telemetry_task(void *argument)
                 next_tlm = now + TLM_PERIOD_MS;
             }
         }
-        else if (safety_mode() == MODE_DEBUG && nrf_diag_active(now) &&
-                 (int32_t)(now - quiet_until) >= 0 && (int32_t)(now - next_diag) >= 0)
+        else if ((int32_t)(now - quiet_until) >= 0 && (int32_t)(now - next_diag) >= 0)
         {
             // 每次回到循环先收上行；点阵行低于状态包优先级，拥塞时不补发过时数据。
             nrf_msg_t msg;
-            if (nrf_diag_next(now, &msg) && safety_mode() == MODE_DEBUG)
+            run_mode_t mode = safety_mode();
+            bool ready = mode == MODE_MATCH ? nrf_match_next(now, &msg) : nrf_diag_next(now, &msg);
+            // 打包中可能发生一键启动；丢掉旧模式选出的包，不让调试订阅越过比赛锁。
+            if (ready && safety_mode() == mode)
             {
                 bool ok = send_msg(&msg);
                 next_diag = osKernelGetTickCount() + (ok ? DIAG_POLL_MS : DIAG_BACKOFF_MS);

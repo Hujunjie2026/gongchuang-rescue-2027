@@ -194,6 +194,51 @@ static void test_stale_and_offline(void)
     TEST_ASSERT_FALSE(nrf_diag_active(1101));
 }
 
+/** @brief 比赛自动从新帧开始，超过调试租期仍只发双编码器和完整点阵；上行不能替换它。 */
+static void test_match_fixed_streams_without_uplink(void)
+{
+    nrf_msg_t msg;
+    laser.seq = 10;
+    TEST_ASSERT_TRUE(nrf_diag_configure(2, 4, 0));
+    TEST_ASSERT_TRUE(nrf_diag_next(0, &msg)); // 退出调试时仍有七行没发
+    mode = MODE_MATCH;
+    unsigned enc = 0, grids = 0, row = 0;
+    uint32_t seq = 0;
+    for (uint32_t t = 0; t < 4000; t++)
+    {
+        tick_us = t * 1000u;
+        if (t % TOF_PERIOD_MS == 0)
+        {
+            laser.seq++;
+            laser.t_us = tick_us;
+        }
+        TEST_ASSERT_FALSE(nrf_diag_active(t));
+        if (t == 1000)
+            TEST_ASSERT_FALSE(nrf_diag_configure(15, 3, t));
+        if (!nrf_match_next(t, &msg))
+            continue;
+        if (msg.id == NRF_MSG_DIAG_ENC)
+        {
+            TEST_ASSERT_EQUAL_INT32(-13, msg.u.diag_enc.count_a);
+            TEST_ASSERT_EQUAL_INT32(27, msg.u.diag_enc.count_b);
+            enc++;
+        }
+        else
+        {
+            TEST_ASSERT_EQUAL(NRF_MSG_DIAG_TOF_ROW, msg.id);
+            if (!row)
+                seq = msg.u.diag_tof_row.frame_seq;
+            TEST_ASSERT_NOT_EQUAL_UINT32(10, seq);
+            TEST_ASSERT_EQUAL_UINT32(seq, msg.u.diag_tof_row.frame_seq);
+            TEST_ASSERT_EQUAL_UINT8(row, msg.u.diag_tof_row.row);
+            row = (row + 1) % 8;
+            grids += !row;
+        }
+    }
+    TEST_ASSERT_EQUAL(40, enc);
+    TEST_ASSERT_EQUAL(20, grids);
+}
+
 /** @brief 运行所有诊断行为测试并返回失败数。 */
 int main(void)
 {
@@ -203,5 +248,6 @@ int main(void)
     RUN_TEST(test_high_profile_budget_and_fairness);
     RUN_TEST(test_congestion_and_mode_change);
     RUN_TEST(test_stale_and_offline);
+    RUN_TEST(test_match_fixed_streams_without_uplink);
     return UNITY_END();
 }

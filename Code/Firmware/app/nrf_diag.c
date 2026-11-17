@@ -26,8 +26,9 @@ static const uint16_t periods_ms[][STREAM_COUNT] = {
 _Static_assert(WDG_TASK_COUNT == NRF_DIAG_WDG_SLOTS, "watchdog wire slot count");
 _Static_assert(SEN0628_ZONES_8X8 == DIAG_ROW_WIDTH * DIAG_ROW_WIDTH, "wire grid size");
 
-/** 任务私有的租约；置零即无订阅。 */
+/** 任务私有的发送进度；调试租约和比赛固定流互斥，切换时不保留冻结行。 */
 static struct {
+    bool match_stream;
     uint8_t mask, profile, cursor, rows_left;
     uint32_t renewed_ms, next_slot_ms, due_ms[STREAM_COUNT], imu_seq, frame_start_ms;
     tof_frame_t frame;
@@ -40,10 +41,26 @@ void nrf_diag_reset(void)
 
 bool nrf_diag_active(uint32_t now_ms)
 {
+    // 比赛流没有可续租的调试会话；若复位返回调试模式，不沿用比赛进度。
+    if (sub.match_stream)
+    {
+        if (safety_mode() != MODE_MATCH)
+            nrf_diag_reset();
+        return false;
+    }
     // 系统节拍无符号相减允许回绕；一旦看见比赛模式即销毁订阅。
     if (sub.mask && (safety_mode() != MODE_DEBUG || now_ms - sub.renewed_ms >= DIAG_LEASE_MS))
         nrf_diag_reset();
     return sub.mask != 0u;
+}
+
+/** @brief 从当前节拍开始新调度并清掉旧帧；now_ms 可回绕，限 telemetry 任务。 */
+static void start_schedule(uint32_t now_ms)
+{
+    nrf_diag_reset();
+    sub.next_slot_ms = now_ms;
+    for (unsigned i = 0; i < STREAM_COUNT; i++)
+        sub.due_ms[i] = now_ms;
 }
 
 bool nrf_diag_configure(uint8_t mask, uint8_t profile, uint32_t now_ms)
@@ -56,11 +73,8 @@ bool nrf_diag_configure(uint8_t mask, uint8_t profile, uint32_t now_ms)
     // 单张请求代表新的动作；命令重发由协议层按命令序号去重。连续同档续租保留进行中的点阵。
     if (!nrf_diag_active(now_ms) || sub.mask != mask || sub.profile != profile || profile == DIAG_SNAPSHOT)
     {
-        nrf_diag_reset();
         // 立即允许所有流首发；从当前时刻起算才能正确处理开机数周后的首次订阅。
-        sub.next_slot_ms = now_ms;
-        for (unsigned i = 0; i < STREAM_COUNT; i++)
-            sub.due_ms[i] = now_ms;
+        start_schedule(now_ms);
     }
     sub.mask = mask;
     sub.profile = profile;
@@ -176,10 +190,11 @@ static bool make_packet(unsigned index, uint32_t now_ms, nrf_msg_t *out)
     }
 }
 
-bool nrf_diag_next(uint32_t now_ms, nrf_msg_t *out)
+/** @brief 按当前调度取一包；now_ms 为系统毫秒，out 非空；限 telemetry 任务调用。 */
+static bool next_scheduled(uint32_t now_ms, nrf_msg_t *out)
 {
-    // 同一时隙内即使 IRQ 多次唤醒也只发一包；先检查模式与租约，绝不因排队继续旧会话。
-    if (!out || !nrf_diag_active(now_ms) || (int32_t)(now_ms - sub.next_slot_ms) < 0)
+    // 同一时隙内即使 IRQ 多次唤醒也只发一包。
+    if ((int32_t)(now_ms - sub.next_slot_ms) < 0)
         return false;
     // 连续流遇长期阻塞时放弃残帧；单次请求保留原始完整快照直至租约结束。
     if (sub.rows_left && sub.profile != DIAG_SNAPSHOT && now_ms - sub.frame_start_ms >= DIAG_MAX_FRAME_MS)
@@ -209,4 +224,24 @@ bool nrf_diag_next(uint32_t now_ms, nrf_msg_t *out)
         }
     }
     return false;
+}
+
+bool nrf_diag_next(uint32_t now_ms, nrf_msg_t *out)
+{
+    return out && nrf_diag_active(now_ms) && next_scheduled(now_ms, out);
+}
+
+bool nrf_match_next(uint32_t now_ms, nrf_msg_t *out)
+{
+    // 比赛状态由本机锁决定；此入口不接收电脑的掩码、档位或续租。
+    if (!out || safety_mode() != MODE_MATCH)
+        return false;
+    if (!sub.match_stream)
+    {
+        start_schedule(now_ms); // 丢弃入赛前的订阅、分片和截止时间
+        sub.match_stream = true;
+        sub.mask = DIAG_TOF_MASK | DIAG_ENC_MASK;
+        sub.profile = 2u; // 固定用中档预算：点阵 200 ms/张，双编码器 100 ms/次
+    }
+    return next_scheduled(now_ms, out);
 }

@@ -32,4 +32,11 @@ bool nrf_diag_active(uint32_t now_ms);
  */
 bool nrf_diag_next(uint32_t now_ms, nrf_msg_t *out);
 
+/** @brief 比赛锁定时自动发送同帧点阵与双编码器，不接受 PC 配置，也不继承调试租约。
+ * @param now_ms 当前系统节拍，单位 ms，允许回绕。
+ * @param out 成功时的一条下行消息；无数据时不得使用。
+ * @return 有包可发时 true；仅 telemetry 任务在基本状态和应答之后调用。
+ */
+bool nrf_match_next(uint32_t now_ms, nrf_msg_t *out);
+
 #endif /* NRF_DIAG_H */

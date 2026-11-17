@@ -41,7 +41,7 @@ from pathlib import Path
 import serial
 
 import nrf_msg as nm
-from nrf_diag import Diagnostics, PROFILES, STREAMS, run_diagnostics
+from nrf_diag import Diagnostics, PROFILES, STREAMS, STATE_WAIT_S, run_all, run_diagnostics
 from serial_term import open_port
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Vision" / "link"))
@@ -94,6 +94,7 @@ class Link:
         self.latest: dict[int, tuple[int, ...]] = {}
         self.hwt_received_s: float | None = None  # PC 单调时钟，不与主控毫秒计数直接相减
         self.diagnostics: Diagnostics | None = None
+        self.monitor_debug_only = False  # --all 每次重发前复核最近的车端模式
         self.pongs: dict[int, int] = {}      # PING seq → RTT µs
         self.burst_idx: list[int] = []       # 收到的 TEST_BURST idx
         self.acks: dict[int, tuple[int, tuple[int, ...]]] = {}  # 命令序号 → (应答编号, 字段)
@@ -180,6 +181,12 @@ class Link:
                 time.sleep(random.uniform(*RETX_BACKOFF_S))
             with self.lock:
                 self.ack_event.clear()
+                if self.monitor_debug_only:
+                    data = self.diagnostics
+                    state = data.latest.get(nm.TLM_STATE) if data is not None else None
+                    if (state is None or state[1] != 0 or data.resets
+                            or time.monotonic() - data.received[nm.TLM_STATE] >= STATE_WAIT_S):
+                        return False, attempt - 1, None
             self.send(msg_id, seq, *fields)
             t_end = time.monotonic() + ACK_TIMEOUT_S
             while True:
@@ -415,6 +422,8 @@ def main() -> None:
     ap.add_argument("--cli", help="主控命令行串口（--burst 需要）")
     ap.add_argument("--seconds", type=float, default=10.0, help="监视时长；诊断基准为每档时长（秒）")
     ap.add_argument("--diag", choices=(*PROFILES, "bench"), help="完整点阵快照、分档持续读取或逐档测量")
+    ap.add_argument("--all", action="store_true", help="统一只读监视，调试模式订阅全部诊断，比赛模式只接收")
+    ap.add_argument("--passive", action="store_true", help="仅配合 --all：从赛前开始完全不发上行")
     ap.add_argument("--streams", help="诊断流，逗号分隔：imu,tof,enc,health（含看门狗）；默认全部")
     ap.add_argument("--ping", type=int, help="发多少个 PING")
     ap.add_argument("--ping-hz", type=float, default=20.0, help="PING 频率")
@@ -425,6 +434,11 @@ def main() -> None:
     ap.add_argument("--cmd-test", type=float, metavar="SECONDS", help="命令可靠性测试时长（秒）")
     ap.add_argument("--cmd-hz", type=float, default=10.0, help="命令可靠性测试的命令频率")
     args = ap.parse_args()
+    if args.passive and not args.all:
+        ap.error("--passive 只能配合 --all")
+    if args.all and any(v is not None for v in (args.diag, args.streams, args.ping, args.burst,
+                                                 args.cli, args.param_get, args.param_set, args.drive, args.cmd_test)):
+        ap.error("--all 不能与其他命令或流筛选混用")
     if not math.isfinite(args.seconds) or args.seconds <= 0:
         ap.error("--seconds 需为有限正数")
     if args.diag and any(v is not None for v in
@@ -439,7 +453,9 @@ def main() -> None:
     t0 = time.monotonic()
     success = True
     try:
-        if args.diag:
+        if args.all:
+            success = run_all(link, args.seconds, passive=args.passive)
+        elif args.diag:
             success = run_diagnostics(link, args.diag, mask, args.seconds)
         elif args.ping:
             ping(link, args.ping, args.ping_hz)
