@@ -56,9 +56,9 @@ def test_pack_and_unpack_match_vector(name: str, fields: list[int], payload: byt
 
 
 def test_vector_count() -> None:
-    """20 条消息覆盖所有编号，加 1 条整包；防止截断或重复掩盖测试缺失。"""
+    """22 条消息覆盖所有编号，加 1 条整包；防止截断或重复掩盖测试缺失。"""
     v = load()
-    assert len(v) == 21
+    assert len(v) == 23
     assert {name for name, _, _ in v[:-1]} == set(nm.IDS)
     assert v[-1][0] == "RADIO_PKT"
 

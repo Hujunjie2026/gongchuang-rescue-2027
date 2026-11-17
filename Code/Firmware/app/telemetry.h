@@ -53,9 +53,9 @@ typedef struct
     uint32_t rx_ping;       /**< 应答的 PING */
     uint32_t rx_param_get;  /**< 应答的 PARAM_GET */
     uint32_t rx_param_set;  /**< 收到的 PARAM_SET（应答「未实现」） */
-    uint32_t rx_cmd;        /**< 收到的 CMD_DRIVE / CMD_SERVO / CMD_MODE（只计数，不执行） */
-    uint32_t rx_dup;        /**< 重复的命令（同一序号重发，只重发应答、不执行） */
-    uint32_t cmd_exec;      /**< 执行过的命令（去重后；= 新的 PARAM_GET + PARAM_SET + CMD_*） */
+    uint32_t rx_cmd;        /**< 收到的新点动/停车命令及旧版控制命令，无论执行成功与否 */
+    uint32_t rx_dup;        /**< 命中普通命令或最近非零点动的去重缓存，只回旧应答 */
+    uint32_t cmd_exec;      /**< 处理且应答的新命令数，含参数拒绝；显式停车每次单计 */
     uint8_t retries;        /**< 当前车端自动重发次数（ARC，0..15） */
     uint32_t tx_frames;     /**< 成功发出的帧（收到 ACK） */
     uint32_t tx_fail;       /**< 发送失败（重发用完或超时） */

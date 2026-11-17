@@ -61,7 +61,26 @@ void motor_set(motor_id_t id, int32_t duty_permille);
 bool motor_set_timed(motor_id_t id, int32_t duty_permille, uint32_t duration_ms);
 
 /**
- * @brief 进入比赛模式时调用：两路电机滑行，并从此拒绝 motor_set_timed()（人工控制），直到复位。
+ * @brief 调试模式下独立控制两条履带，到时或心跳超时后同时滑行。无线协议见 nrf-link.md。
+ * @param motion_seq 本次动作的命令序号，0..65535；调用前由协议层处理重复动作。
+ * @param left_permille 左履带占空比，−300..300‰，正为向前、0 为滑行。
+ * @param right_permille 右履带占空比，与左侧采用同一物理方向约定。
+ * @param duration_ms 本次动作的总时长，1..65535 ms。两侧占空比和时长全为 0 时立即停车。
+ * @return true 表示已设置两路输出；参数越界或比赛锁闭合时返回 false，保持现有输出。
+ * 仅在任务里调用，临界区内同时设置双轮 PWM、总时限及首个 500 ms 心跳期限。
+ */
+bool motor_test_wheels(uint16_t motion_seq, int16_t left_permille, int16_t right_permille, uint16_t duration_ms);
+
+/**
+ * @brief 用首个或向前推进的心跳序号续 500 ms。仅无线任务调用，总时限不变。
+ * @param motion_seq 要续期的动作命令序号，0..65535。
+ * @param keep_seq 本心跳的协议命令序号，0..65535。可回绕，最新序号的重传只确认、不续期。
+ * @return true 表示确认新心跳或最近一个心跳，false 表示已停车、动作失配或心跳过旧。
+ */
+bool motor_test_keep(uint16_t motion_seq, uint16_t keep_seq);
+
+/**
+ * @brief 进入比赛模式时调用：两路电机滑行，并从此拒绝人工定时控制及无线点动，直到复位。
  *
  * 和 motor_set_timed() 的检查在同一个关中断临界区里，所以命令行任务即使已经通过了比赛模式把关、
  * 又被抢占，恢复后也启动不了电机（命令把关的「先查后做」竞争在这一层兜底）。

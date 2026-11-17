@@ -41,7 +41,7 @@ typedef enum
     /* 0x12 是 v0.2 的 TLM_POWER，v0.3 并入 TLM_STATE（发包次数减半），编号保留不再使用 */
     NRF_MSG_TLM_SENSORS = 0x13, /**< 车→PC：传感器读数（驱动完成后才发，本批未定义字段） */
     NRF_MSG_PARAM_VALUE = 0x14, /**< 车→PC：对 PARAM_GET / PARAM_SET 的应答（带命令序号） */
-    NRF_MSG_CMD_ACK = 0x15,     /**< 车→PC：对 CMD_DRIVE / CMD_SERVO / CMD_MODE 的确认（带命令序号） */
+    NRF_MSG_CMD_ACK = 0x15,     /**< 车→PC：对控制与订阅命令的确认（带命令序号和被确认的编号） */
     NRF_MSG_PARAM_GET = 0x20,   /**< PC→车：读一个参数（仅调试模式） */
     NRF_MSG_CMD_DRIVE = 0x21,   /**< PC→车：左右轮目标速度（仅调试模式；本批不接执行器） */
     NRF_MSG_CMD_SERVO = 0x22,   /**< PC→车：夹爪角度（仅调试模式；本批不接执行器） */
@@ -50,6 +50,8 @@ typedef enum
     NRF_MSG_PING = 0x30,        /**< PC→车：测往返时间，任何模式都应答 */
     NRF_MSG_PONG = 0x31,        /**< 车→PC：对 PING 的应答 */
     NRF_MSG_DIAG_SUB = 0x25, /**< 订阅命令：序号、流掩码、档位 */
+    NRF_MSG_CMD_WHEELS = 0x26, /**< 仅调试：左右履带独立占空比与最大运行时长 */
+    NRF_MSG_CMD_KEEP = 0x27,   /**< 仅调试：按运动序号续保，不可起动履带 */
     NRF_MSG_DIAG_IMU = 0x16, /**< 六轴样本：时标 µs、加速度 mg、角速度 mdps */
     NRF_MSG_DIAG_TOF_ROW = 0x17, /**< 同次采集的一行：帧序号、行号 0..7、距离 mm */
     NRF_MSG_DIAG_ENC = 0x18, /**< 只读编码器快照：时标 µs、A/B 通道累计计数 */
@@ -76,7 +78,7 @@ typedef enum
 
 /** CMD_ACK.status 取值 */
 #define NRF_ACK_OK 0u             /**< 已执行 */
-#define NRF_ACK_OUT_OF_RANGE 4u   /**< 诊断掩码或档位无效；订阅未改变 */
+#define NRF_ACK_OUT_OF_RANGE 4u   /**< 命令参数超出范围（订阅掩码、档位或履带指令参数） */
 #define NRF_ACK_NOT_IMPL 3u       /**< 已收到并计数，但本批没有接执行器（CMD_DRIVE / SERVO / MODE） */
 
 /** TLM_STATE（0x10），22 字节，正好一包（v0.3：并入 vbat_mv / v5_mv，加 cmd_exec） */
@@ -140,6 +142,22 @@ typedef struct
     int16_t left_mm_s;  /**< 左轮目标速度，mm/s */
     int16_t right_mm_s; /**< 右轮目标速度，mm/s */
 } nrf_cmd_drive_t;
+
+/** CMD_WHEELS（0x26），8 字节。正值沿整车前进方向；三项动作参数全零表示停车。 */
+typedef struct
+{
+    uint16_t seq;           /**< 命令序号，也是续保的目标运动序号 */
+    int16_t left_permille;  /**< 左履带（B）占空比，−300..300 ‰ */
+    int16_t right_permille; /**< 右履带（A）占空比，−300..300 ‰ */
+    uint16_t duration_ms;   /**< 从开始到撤去驱动的最长期限，1..65535 ms；停车为 0 */
+} nrf_cmd_wheels_t;
+
+/** CMD_KEEP（0x27），4 字节。续保只引用原始动作，不能覆盖该动作的占空比或最终期限。 */
+typedef struct
+{
+    uint16_t seq;        /**< 这条续保命令的确认序号 */
+    uint16_t motion_seq; /**< 被续保的 CMD_WHEELS 的 seq */
+} nrf_cmd_keep_t;
 
 /** CMD_SERVO（0x22），4 字节 */
 typedef struct
@@ -245,6 +263,8 @@ typedef struct
         nrf_param_set_t param_set;
         nrf_param_value_t param_value;
         nrf_cmd_drive_t cmd_drive;
+        nrf_cmd_wheels_t cmd_wheels;
+        nrf_cmd_keep_t cmd_keep;
         nrf_cmd_servo_t cmd_servo;
         nrf_cmd_mode_t cmd_mode;
         nrf_diag_sub_t diag_sub;

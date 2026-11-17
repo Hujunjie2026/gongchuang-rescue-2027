@@ -7,6 +7,8 @@
 - 默认：每秒打印主控状态、HWT101 航向/角速度和收帧速率；过期航向不显示，结束时按 seq 统计丢帧。
 - ``--diag snapshot|low|mid|high|bench``：单帧点阵、持续只读诊断或逐档实测；持续模式每 1.5 秒续租。
 - ``--ping N``：以 ``--ping-hz`` 发 N 个 PING，统计往返时间和丢失。
+- ``--wheels LEFT RIGHT MS``：在调试模式发一次限时双履带动作并同步采集，单位为 ‰、‰、ms。
+- ``--jog DUTY MS``：双履带等占空比的简写。运动期间每 150 ms 确认保活。
 - ``--burst MS --cli COMx``：经主控命令行发 ``nrf burst MS``，统计收到的 TEST_BURST 帧，算吞吐量和丢帧。
 - ``--param-get ID`` / ``--param-set ID VALUE`` / ``--drive L R``：发一条带序号的命令，按确认重发规则等应答
   （比赛模式下除 PING 外都会被车丢弃、没有应答，用来验证把关）。
@@ -42,6 +44,7 @@ import serial
 
 import nrf_msg as nm
 from nrf_diag import Diagnostics, PROFILES, STREAMS, STATE_WAIT_S, run_all, run_diagnostics
+from nrf_jog import run_wheels, valid_wheels
 from serial_term import open_port
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Vision" / "link"))
@@ -65,6 +68,8 @@ FRAME_OVERHEAD = 9
 ACK_TIMEOUT_S = 0.030
 RETX_BACKOFF_S = (0.005, 0.025)
 MAX_RETX = 5
+MOTION_ACK_S = 0.055  # 给并行遥测与 USB 调度留 55 ms 等待确认
+MOTION_CMD_BUDGET_S = 0.220  # 三次等待、两次退避共 ≤215 ms，最终受单调钟绝对截止点约束
 # 命令序号是 16 位
 CMD_SEQ_MOD = 65536
 
@@ -159,12 +164,13 @@ class Link:
         self.ser.write(encode_frame(msg_id, self.tx_seq, nm.pack(msg_id, *fields)))
         self.tx_seq = (self.tx_seq + 1) % SEQ_MOD
 
-    def send_cmd(self, msg_id: int, *fields: int) -> tuple[bool, int, tuple[int, ...] | None]:
+    def send_cmd(self, msg_id: int, *fields: int, deadline: float | None = None) -> tuple[bool, int, tuple[int, ...] | None]:
         """发一条带序号的命令，按确认规则等应答、必要时重发（nrf-link.md §5）。
 
         Args:
             msg_id: 命令编号（nm.REPLY_OF 里的）。
             *fields: 除序号以外的字段值。
+            deadline: PC 单调秒截止点；保活和运动中的续订最多补发两次，任何一次写入都须早于截止点。
 
         Returns:
             (是否收到应答, 一共发了几次 1..MAX_RETX+1, 应答字段或 None)。
@@ -175,25 +181,42 @@ class Link:
         with self.lock:
             self.acks.clear()
         want = nm.REPLY_OF[msg_id]
-        for attempt in range(1, MAX_RETX + 2):
+        # 点动包可能已使车起步而其 ACK 丢失；同一次操作只写一次串口。
+        if deadline is not None or msg_id == nm.CMD_KEEP:
+            cap = time.monotonic() + MOTION_CMD_BUDGET_S
+            deadline = cap if deadline is None else min(deadline, cap)
+        attempts = 1 if msg_id == nm.CMD_WHEELS else (3 if deadline is not None else MAX_RETX + 1)
+        ack_s = MOTION_ACK_S if deadline is not None or msg_id == nm.CMD_WHEELS else ACK_TIMEOUT_S
+        ref = fields[0] if want == nm.PARAM_VALUE else msg_id
+        for attempt in range(1, attempts + 1):
             # 重发前随机退避：车可能正在发遥测，换个时刻再发
             if attempt > 1:
-                time.sleep(random.uniform(*RETX_BACKOFF_S))
+                backoff = random.uniform(*RETX_BACKOFF_S)
+                if deadline is not None:
+                    backoff = min(backoff, max(0, deadline - time.monotonic()))
+                time.sleep(backoff)
             with self.lock:
                 self.ack_event.clear()
+                # 退避时抵达的应答应直接使用，无需再发送一次。
+                late = self.acks.pop(seq, None)
+                if late is not None and late[0] == want and late[1][1] == ref:
+                    return True, attempt - 1, late[1]
                 if self.monitor_debug_only:
                     data = self.diagnostics
                     state = data.latest.get(nm.TLM_STATE) if data is not None else None
                     if (state is None or state[1] != 0 or data.resets
                             or time.monotonic() - data.received[nm.TLM_STATE] >= STATE_WAIT_S):
                         return False, attempt - 1, None
+            if deadline is not None and time.monotonic() >= deadline:
+                return False, attempt - 1, None
             self.send(msg_id, seq, *fields)
-            t_end = time.monotonic() + ACK_TIMEOUT_S
+            t_end = time.monotonic() + ack_s
+            if deadline is not None:
+                t_end = min(t_end, deadline)
             while True:
                 with self.lock:
                     got = self.acks.pop(seq, None)
                 # 序号可能回绕：确认命令编号（或参数 ID）也要吻合，避免把别种迟到应答当成功。
-                ref = fields[0] if want == nm.PARAM_VALUE else msg_id
                 if got is not None and got[0] == want and got[1][1] == ref:
                     return True, attempt, got[1]
                 left = t_end - time.monotonic()
@@ -201,7 +224,7 @@ class Link:
                     break
                 self.ack_event.wait(left)
                 self.ack_event.clear()
-        return False, MAX_RETX + 1, None
+        return False, attempts, None
 
     def close(self) -> None:
         """停止后台线程。"""
@@ -431,9 +454,22 @@ def main() -> None:
     ap.add_argument("--param-get", type=int, metavar="ID")
     ap.add_argument("--param-set", type=int, nargs=2, metavar=("ID", "VALUE"))
     ap.add_argument("--drive", type=int, nargs=2, metavar=("LEFT", "RIGHT"), help="发一条 CMD_DRIVE（不会驱动电机）")
+    motion = ap.add_mutually_exclusive_group()
+    motion.add_argument("--jog", type=int, nargs=2, metavar=("PERMILLE", "MS"),
+                        help="两履带等占空比的 --wheels 简写，0 0 停车")
+    motion.add_argument("--wheels", type=int, nargs=3, metavar=("LEFT", "RIGHT", "MS"),
+                        help="两履带独立占空比 ±300‰，1..65535 ms，或 0 0 0 停车")
+    motion.add_argument("--plan", type=Path, metavar="FILE", help="运行经完整校验的多步骤无线测试文件")
     ap.add_argument("--cmd-test", type=float, metavar="SECONDS", help="命令可靠性测试时长（秒）")
     ap.add_argument("--cmd-hz", type=float, default=10.0, help="命令可靠性测试的命令频率")
     args = ap.parse_args()
+    wheels = (args.jog[0], *args.jog) if args.jog is not None else args.wheels
+    if wheels is not None or args.plan is not None:
+        if wheels is not None and not valid_wheels(*wheels):
+            ap.error("左右履带范围为 ±300‰，时限 1..65535 ms；双履带均为零时只接受 0 ms")
+        if args.all or args.passive or any(v is not None for v in (args.diag, args.ping,
+                args.burst, args.cli, args.param_get, args.param_set, args.drive, args.cmd_test)):
+            ap.error("运动或测试计划不能与其他命令或监视模式混用")
     if args.passive and not args.all:
         ap.error("--passive 只能配合 --all")
     if args.all and any(v is not None for v in (args.diag, args.streams, args.ping, args.burst,
@@ -445,15 +481,28 @@ def main() -> None:
                          (args.ping, args.burst, args.param_get, args.param_set, args.drive, args.cmd_test)):
         ap.error("--diag 不能和其他命令混用")
     names = set(s.strip() for s in args.streams.split(",")) if args.streams is not None else set(STREAMS)
-    if args.streams is not None and (not args.diag or not names <= STREAMS.keys()
+    if wheels is not None and args.streams is not None:
+        if names not in ({"enc"}, {"enc", "tof"}):
+            ap.error("运动命令的 --streams 只接受 enc 或 enc,tof")
+    elif args.streams is not None and (not args.diag or not names <= STREAMS.keys()
                                      or (args.diag == "snapshot" and names != {"tof"})):
         ap.error("--streams 仅适用于 --diag；允许 imu,tof,enc,health，snapshot 仅允许 tof")
     mask = STREAMS["tof"] if args.diag == "snapshot" else sum(STREAMS[s] for s in names)
+    if args.plan is not None:
+        from nrf_plan import load_plan, run_plan
+        try:
+            steps = load_plan(args.plan)
+        except (ValueError, OSError) as exc:
+            ap.error(str(exc))
     link = Link(open_port(args.port, RADIO_BAUD))
     t0 = time.monotonic()
     success = True
     try:
-        if args.all:
+        if args.plan is not None:
+            success = run_plan(link, steps)
+        elif wheels is not None:
+            success = run_wheels(link, *wheels, require_tof="tof" in names)
+        elif args.all:
             success = run_all(link, args.seconds, passive=args.passive)
         elif args.diag:
             success = run_diagnostics(link, args.diag, mask, args.seconds)

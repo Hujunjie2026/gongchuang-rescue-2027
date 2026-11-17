@@ -46,6 +46,10 @@ static size_t msg_len(uint8_t id)
             return 4u; // u16 seq, u16 id
         case NRF_MSG_CMD_DRIVE:
             return 6u; // u16 seq, i16 left, i16 right
+        case NRF_MSG_CMD_WHEELS:
+            return 8u; // u16 seq、i16 左占空比 ‰、i16 右占空比 ‰、u16 时长 ms
+        case NRF_MSG_CMD_KEEP:
+            return 4u; // u16 seq、u16 被续保的运动序号
         case NRF_MSG_CMD_SERVO:
             return 4u; // u16 seq, i16 angle_cdeg
         case NRF_MSG_CMD_MODE:
@@ -208,6 +212,16 @@ size_t nrf_msg_pack(const nrf_msg_t *m, uint8_t *out, size_t cap)
             put_u16(&out[2], (uint16_t)m->u.cmd_drive.left_mm_s);
             put_u16(&out[4], (uint16_t)m->u.cmd_drive.right_mm_s);
             break;
+        case NRF_MSG_CMD_WHEELS:
+            put_u16(&out[0], m->u.cmd_wheels.seq);                      // 本次动作标识
+            put_u16(&out[2], (uint16_t)m->u.cmd_wheels.left_permille);  // 左轮方向按补码编码
+            put_u16(&out[4], (uint16_t)m->u.cmd_wheels.right_permille); // 右轮独立于左轮
+            put_u16(&out[6], m->u.cmd_wheels.duration_ms);              // 整段动作的最终期限，毫秒
+            break;
+        case NRF_MSG_CMD_KEEP:
+            put_u16(&out[0], m->u.cmd_keep.seq);        // 续保包自身的确认序号
+            put_u16(&out[2], m->u.cmd_keep.motion_seq); // 只引用需要续保的原动作
+            break;
         case NRF_MSG_CMD_SERVO:
             put_u16(&out[0], m->u.cmd_servo.seq);
             put_u16(&out[2], (uint16_t)m->u.cmd_servo.angle_cdeg);
@@ -342,6 +356,16 @@ bool nrf_msg_unpack(uint8_t id, const uint8_t *p, size_t n, nrf_msg_t *out)
             out->u.cmd_drive.left_mm_s = (int16_t)get_u16(&p[2]);
             out->u.cmd_drive.right_mm_s = (int16_t)get_u16(&p[4]);
             break;
+        case NRF_MSG_CMD_WHEELS:
+            out->u.cmd_wheels.seq = get_u16(&p[0]);                     // 同时作为续保时的标识
+            out->u.cmd_wheels.left_permille = (int16_t)get_u16(&p[2]);  // 左轮补码恢复为有符号值
+            out->u.cmd_wheels.right_permille = (int16_t)get_u16(&p[4]); // 独立的右轮占空比
+            out->u.cmd_wheels.duration_ms = get_u16(&p[6]);             // 由主控时基限制动作时长
+            break;
+        case NRF_MSG_CMD_KEEP:
+            out->u.cmd_keep.seq = get_u16(&p[0]);        // 本条命令去重
+            out->u.cmd_keep.motion_seq = get_u16(&p[2]); // 匹配正在运行的动作
+            break;
         case NRF_MSG_CMD_SERVO:
             out->u.cmd_servo.seq = get_u16(&p[0]);
             out->u.cmd_servo.angle_cdeg = (int16_t)get_u16(&p[2]);
@@ -389,6 +413,8 @@ nrf_rx_verdict_t nrf_msg_accept(run_mode_t mode, uint8_t id, const uint8_t *p, s
         case NRF_MSG_PARAM_GET:
         case NRF_MSG_PARAM_SET:
         case NRF_MSG_CMD_DRIVE:
+        case NRF_MSG_CMD_WHEELS:
+        case NRF_MSG_CMD_KEEP:
         case NRF_MSG_CMD_SERVO:
         case NRF_MSG_CMD_MODE:
             break;
@@ -415,6 +441,12 @@ bool nrf_msg_cmd_seq(const nrf_msg_t *m, uint16_t *seq)
             return true;
         case NRF_MSG_CMD_DRIVE:
             *seq = m->u.cmd_drive.seq;
+            return true;
+        case NRF_MSG_CMD_WHEELS:
+            *seq = m->u.cmd_wheels.seq; // 运动确认匹配原始请求
+            return true;
+        case NRF_MSG_CMD_KEEP:
+            *seq = m->u.cmd_keep.seq; // 续保包与原始动作使用各自的确认序号
             return true;
         case NRF_MSG_CMD_SERVO:
             *seq = m->u.cmd_servo.seq;

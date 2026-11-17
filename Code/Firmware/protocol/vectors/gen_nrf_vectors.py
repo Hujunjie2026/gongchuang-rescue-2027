@@ -29,6 +29,8 @@ MSGS: list[tuple[str, str, tuple[int, ...], int]] = [
     ("PARAM_GET", "<HH", (100, 1), 0),
     ("PARAM_SET", "<HHi", (101, 1, -50), 0),
     ("CMD_DRIVE", "<Hhh", (65535, 300, -300), 0),
+    ("CMD_WHEELS", "<HhhH", (0x1234, -300, 230, 65535), 0),  # 独立有符号占空比与最长时限
+    ("CMD_KEEP", "<HH", (0xABCD, 0x1234), 0),  # 续保命令序号独立于运动序号
     ("CMD_SERVO", "<Hh", (0, -4500), 0),
     ("CMD_MODE", "<HB", (7, 2), 0),
     ("DIAG_SUB", "<HBB", (65535, 2, 4), 0),

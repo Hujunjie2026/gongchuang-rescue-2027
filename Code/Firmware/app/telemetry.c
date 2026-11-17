@@ -13,6 +13,7 @@
 #include "cmsis_os.h"
 #include "hwt101.h"
 #include "main.h"
+#include "motor.h"
 #include "nrf24.h"
 #include "nrf_diag.h"
 #include "nrf_msg.h"
@@ -91,6 +92,9 @@ static volatile uint8_t retries_req = RETRIES_NO_REQ;
 
 /** 任务私有：命令去重状态、静默窗口结束时刻（系统节拍） */
 static nrf_dedup_t dedup;
+/** 单独保留最近一次非零点动应答，订阅续租或停车不得使同一次点动重新起动。 */
+static nrf_dedup_t last_wheels;
+static nrf_cmd_wheels_t last_wheels_request; /**< 和 last_wheels 一起更新，区分重传与序号碰撞。 */
 static uint32_t quiet_until;
 
 /**
@@ -193,8 +197,29 @@ static void on_frame(uint8_t msg_id, uint8_t seq, const uint8_t *payload, size_t
         quiet_until = osKernelGetTickCount() + TLM_QUIET_MS;
     }
 
+    // 诊断与停车共用无线链路；即使中间夹过这些命令，重复点动也不能续期或重新驱动。
+    bool moving = msg_id == NRF_MSG_CMD_WHEELS &&
+                  (in.u.cmd_wheels.left_permille != 0 || in.u.cmd_wheels.right_permille != 0);
+    if (moving && !nrf_dedup_is_new(&last_wheels, cmd_seq))
+    {
+        if (last_wheels_request.left_permille != in.u.cmd_wheels.left_permille ||
+            last_wheels_request.right_permille != in.u.cmd_wheels.right_permille ||
+            last_wheels_request.duration_ms != in.u.cmd_wheels.duration_ms)
+        {
+            // 上位机重启可能复用旧序号；不同内容既不能触发动作，也不能沿用旧的成功确认。
+            out.id = NRF_MSG_CMD_ACK;
+            out.u.cmd_ack = (nrf_cmd_ack_t){cmd_seq, in.id, NRF_ACK_OUT_OF_RANGE};
+            (void)send_msg(&out);
+            return;
+        }
+        st.rx_dup++;
+        (void)send_msg(&last_wheels.reply);
+        return;
+    }
+
     // 带序号的命令：重复的只重发上次的应答
-    if (is_cmd && !nrf_dedup_is_new(&dedup, cmd_seq))
+    bool motion_command = msg_id == NRF_MSG_CMD_WHEELS || msg_id == NRF_MSG_CMD_KEEP;
+    if (is_cmd && !motion_command && !nrf_dedup_is_new(&dedup, cmd_seq))
     {
         st.rx_dup++;
         (void)send_msg(&dedup.reply);
@@ -240,11 +265,32 @@ static void on_frame(uint8_t msg_id, uint8_t seq, const uint8_t *payload, size_t
                 nrf_diag_configure(in.u.diag_sub.mask, in.u.diag_sub.profile, osKernelGetTickCount())
                       ? NRF_ACK_OK : NRF_ACK_OUT_OF_RANGE};
             break;
+        case NRF_MSG_CMD_WHEELS:
+            // 驱动在同一临界区中检查比赛锁、写两侧 PWM 并启动本机停车定时。
+            st.rx_cmd++;
+            out.id = NRF_MSG_CMD_ACK;
+            out.u.cmd_ack = (nrf_cmd_ack_t){cmd_seq, in.id,
+                motor_test_wheels(cmd_seq, in.u.cmd_wheels.left_permille, in.u.cmd_wheels.right_permille,
+                                  in.u.cmd_wheels.duration_ms)
+                    ? NRF_ACK_OK : NRF_ACK_OUT_OF_RANGE};
+            if (moving)
+            {
+                // 先记下结果再回 ACK，丢应答时同序号也不会产生第二段运动。
+                last_wheels_request = in.u.cmd_wheels;
+                nrf_dedup_store(&last_wheels, cmd_seq, &out);
+            }
+            break;
+        case NRF_MSG_CMD_KEEP:
+            // 心跳只能续当前这段输出的失联期限，不能起动、改变占空比或延长动作总时长。
+            out.id = NRF_MSG_CMD_ACK;
+            out.u.cmd_ack = (nrf_cmd_ack_t){cmd_seq, in.id,
+                motor_test_keep(in.u.cmd_keep.motion_seq, cmd_seq) ? NRF_ACK_OK : NRF_ACK_OUT_OF_RANGE};
+            break;
         case NRF_MSG_CMD_DRIVE:
         case NRF_MSG_CMD_SERVO:
         case NRF_MSG_CMD_MODE:
         default:
-            // 本批不接执行器：只计数并确认「未实现」，证明调试模式下收得到、比赛模式下被丢弃（rx_denied）
+            // 旧速度、舵机和模式指令仍仅作链路诊断，保持既有工具行为。
             st.rx_cmd++;
             out.id = NRF_MSG_CMD_ACK;
             out.u.cmd_ack = (nrf_cmd_ack_t){cmd_seq, in.id, NRF_ACK_NOT_IMPL};
@@ -255,7 +301,11 @@ static void on_frame(uint8_t msg_id, uint8_t seq, const uint8_t *payload, size_t
     if (is_cmd)
     {
         st.cmd_exec++;
-        nrf_dedup_store(&dedup, cmd_seq, &out);
+        if (!motion_command)
+        {
+            // 点动有独立记录；停车要能随时清除输出，即便序号碰巧与上一条普通命令相同。
+            nrf_dedup_store(&dedup, cmd_seq, &out);
+        }
         (void)send_msg(&out);
     }
 }

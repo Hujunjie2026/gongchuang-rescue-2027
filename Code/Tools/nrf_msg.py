@@ -25,6 +25,8 @@ CMD_SERVO = 0x22
 CMD_MODE = 0x23
 PARAM_SET = 0x24
 DIAG_SUB = 0x25
+CMD_WHEELS = 0x26
+CMD_KEEP = 0x27
 PING = 0x30
 PONG = 0x31
 TEST_BURST = 0x32
@@ -44,6 +46,8 @@ FORMATS: dict[int, tuple[str, str, int]] = {
     DIAG_SUB: ("DIAG_SUB", "<HBB", 0),         # 命令序号、流掩码、档位
     PARAM_GET: ("PARAM_GET", "<HH", 0),        # seq id
     CMD_DRIVE: ("CMD_DRIVE", "<Hhh", 0),       # seq left_mm_s right_mm_s
+    CMD_WHEELS: ("CMD_WHEELS", "<HhhH", 0),   # seq、左右履带占空比 ‰、持续 ms
+    CMD_KEEP: ("CMD_KEEP", "<HH", 0),           # seq、当前运动命令序号
     CMD_SERVO: ("CMD_SERVO", "<Hh", 0),        # seq angle_cdeg
     CMD_MODE: ("CMD_MODE", "<HB", 0),          # seq test_mode
     PARAM_SET: ("PARAM_SET", "<HHi", 0),       # seq id value
@@ -60,7 +64,7 @@ PARAM_STATUS = {0: "ok", 1: "unknown", 2: "read-only", 3: "not-implemented", 4: 
 ACK_STATUS = {0: "ok", 3: "not-implemented", 4: "out-of-range"}
 # 带命令序号、要等应答的 PC→车 命令，以及各自的应答编号（nrf-link.md §5）
 REPLY_OF = {PARAM_GET: PARAM_VALUE, PARAM_SET: PARAM_VALUE, CMD_DRIVE: CMD_ACK, CMD_SERVO: CMD_ACK,
-            CMD_MODE: CMD_ACK, DIAG_SUB: CMD_ACK}
+            CMD_MODE: CMD_ACK, DIAG_SUB: CMD_ACK, CMD_WHEELS: CMD_ACK, CMD_KEEP: CMD_ACK}
 # TLM_STATE.flags 各位
 FLAG_SELFTEST_FAIL = 0x01
 FLAG_VISION_ONLINE = 0x02

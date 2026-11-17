@@ -23,6 +23,7 @@
 #define PARAM_NRF_PA_LEVEL 0x0003u  /**< GT-24 芯片功率档（只读） */
 #define PARAM_NRF_RETRIES 0x0004u   /**< 车端自动重发次数 0..15（可写，立即生效） */
 #define PARAM_DIAG_VERSION 0x00F0u  /**< 无线诊断版本（只读；旧固件对该编号应答 UNKNOWN） */
+#define PARAM_WHEELS_VERSION 0x00F1u /**< 双轮台架接口版本，1 = 独立双轮、总期限和心跳停车。 */
 #define PARAM_SPD_KP 0x0101u        /**< 速度环比例增益 ×1000（可写；速度环接入前只保存） */
 #define PARAM_SPD_KI 0x0102u        /**< 速度环积分增益 ×1000（可写） */
 #define PARAM_SPD_KFF 0x0103u       /**< 速度环前馈增益 ×1000（可写） */

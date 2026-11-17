@@ -42,6 +42,7 @@ static const struct
     {"PARAM_GET", NRF_MSG_PARAM_GET},   {"PARAM_SET", NRF_MSG_PARAM_SET},
     {"CMD_DRIVE", NRF_MSG_CMD_DRIVE},   {"CMD_SERVO", NRF_MSG_CMD_SERVO},
     {"DIAG_SUB", NRF_MSG_DIAG_SUB},
+    {"CMD_WHEELS", NRF_MSG_CMD_WHEELS}, {"CMD_KEEP", NRF_MSG_CMD_KEEP},
     {"TLM_IMU", NRF_MSG_DIAG_IMU},
     {"TLM_TOF_ROW", NRF_MSG_DIAG_TOF_ROW},
     {"TLM_ENCODER", NRF_MSG_DIAG_ENC},
@@ -142,6 +143,13 @@ static void msg_from_fields(nrf_msg_id_t id, const long long *v, nrf_msg_t *m)
             break;
         case NRF_MSG_CMD_DRIVE:
             m->u.cmd_drive = (nrf_cmd_drive_t){(uint16_t)v[0], (int16_t)v[1], (int16_t)v[2]};
+            break;
+        case NRF_MSG_CMD_WHEELS:
+            m->u.cmd_wheels =
+                (nrf_cmd_wheels_t){(uint16_t)v[0], (int16_t)v[1], (int16_t)v[2], (uint16_t)v[3]};
+            break;
+        case NRF_MSG_CMD_KEEP:
+            m->u.cmd_keep = (nrf_cmd_keep_t){(uint16_t)v[0], (uint16_t)v[1]};
             break;
         case NRF_MSG_CMD_SERVO:
             m->u.cmd_servo = (nrf_cmd_servo_t){(uint16_t)v[0], (int16_t)v[1]};
@@ -256,7 +264,7 @@ static void test_pack_unpack_match_vectors(void)
         TEST_ASSERT_EQUAL_MEMORY_MESSAGE(&m.u, &back.u, sizeof m.u, vec[i].name);
         checked++;
     }
-    TEST_ASSERT_EQUAL_INT(20, checked);
+    TEST_ASSERT_EQUAL_INT(22, checked);
 }
 
 /** @brief 向量里的无线包：nrf_pkt_build 拼出同样 32 字节，nrf_pkt_data 取回帧。 */
@@ -330,6 +338,8 @@ static void test_accept_debug_mode(void)
     TEST_ASSERT_EQUAL_INT16(300, m.u.cmd_drive.left_mm_s);
     TEST_ASSERT_EQUAL_INT16(-300, m.u.cmd_drive.right_mm_s);
     TEST_ASSERT_EQUAL(NRF_RX_BAD_LEN, nrf_msg_accept(MODE_DEBUG, NRF_MSG_CMD_DRIVE, p, 4, &m));
+    // 早期试装板 0x26 的六字节点动包不能当作当前八字节双轮指令。
+    TEST_ASSERT_EQUAL(NRF_RX_BAD_LEN, nrf_msg_accept(MODE_DEBUG, NRF_MSG_CMD_WHEELS, p, 6, &m));
     TEST_ASSERT_EQUAL(NRF_RX_OK, nrf_msg_accept(MODE_DEBUG, NRF_MSG_PARAM_SET, p, 8, &m));
     TEST_ASSERT_EQUAL(NRF_RX_OK, nrf_msg_accept(MODE_DEBUG, NRF_MSG_PARAM_GET, p, 4, &m));
     TEST_ASSERT_EQUAL(NRF_RX_OK, nrf_msg_accept(MODE_DEBUG, NRF_MSG_CMD_SERVO, p, 4, &m));
@@ -349,6 +359,8 @@ static void test_accept_match_mode_drops_control(void)
     nrf_msg_t m;
     memset(&m, 0xA5, sizeof m);
     TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_CMD_DRIVE, p, 6, &m));
+    TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_CMD_WHEELS, p, 8, &m));
+    TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_CMD_KEEP, p, 4, &m));
     // 被拒绝时不解包：输出保持原样
     TEST_ASSERT_EQUAL_HEX8(0xA5, ((uint8_t *)&m)[sizeof m - 1]);
     TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_CMD_SERVO, p, 4, &m));
@@ -381,7 +393,8 @@ static void test_cmd_seq_for_every_command(void)
         uint8_t id;
         size_t n;
     } cmds[] = {{NRF_MSG_PARAM_GET, 4}, {NRF_MSG_PARAM_SET, 8}, {NRF_MSG_CMD_DRIVE, 6},
-                {NRF_MSG_CMD_SERVO, 4}, {NRF_MSG_CMD_MODE, 3}, {NRF_MSG_DIAG_SUB, 4}};
+                {NRF_MSG_CMD_SERVO, 4}, {NRF_MSG_CMD_MODE, 3}, {NRF_MSG_DIAG_SUB, 4},
+                {NRF_MSG_CMD_WHEELS, 8}, {NRF_MSG_CMD_KEEP, 4}};
     uint8_t p[8] = {0x34, 0x12, 0, 0, 0, 0, 0, 0};
     nrf_msg_t m;
     uint16_t seq = 0;
