@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import nrf_msg as nm
-from nrf_diag import Diagnostics, Grid, LEASE_RENEW_S, PROFILES, STATE_WAIT_S, STREAMS, U32_HALF, U32_MASK
+from nrf_diag import Diagnostics, Grid, LEASE_RENEW_S, LEASE_S, PROFILES, STATE_WAIT_S, STREAMS, U32_HALF, U32_MASK
 from nrf_inertial import Coverage, FRESH_S, STREAM_IDS, InertialSamples
 
 if TYPE_CHECKING:
@@ -219,12 +219,13 @@ def run_wheels(link: Link, left: int, right: int, duration_ms: int, *, require_t
         subscribed = True  # 即使订阅 ACK 丢失，固件也可能已经开启诊断流。
         # HWT101 始终独立广播，只有带订阅位的通道才加入 DIAG_SUB。
         subscription = (sum(STREAMS.get(name, 0) for name in streams), PROFILES["mid"])
+        lease_tx = time.monotonic()
         ok, _, sub = link.send_cmd(nm.DIAG_SUB, *subscription)
         if not ok or not sub or sub[2] != 0:
             print("jog blocked: telemetry subscription unconfirmed")
             return False
-        # 从首订成功起算续租时间，等待基线也占用车端的 3 秒租期。
-        renew_at = time.monotonic() + LEASE_RENEW_S
+        # 从首次发送前保守计租期，等待 ACK、重传和采集静止基线都不能延后车端到期时刻。
+        renew_at = lease_tx + LEASE_RENEW_S
         until = time.monotonic() + BASELINE_S
         while True:
             now = time.monotonic()
@@ -267,7 +268,9 @@ def run_wheels(link: Link, left: int, right: int, duration_ms: int, *, require_t
                     print(f"CMD_KEEP {issue or '500 ms keepalive deadline elapsed'} at_ms={(now-start)*1000:.0f}",
                           flush=True)
                 keep_at = now + KEEP_S
-            if control_ok and time.monotonic() >= renew_at:
+            # 现有租约严格覆盖收尾时，不占用半双工信道，也不因多余续租的 ACK 丢失判失败。
+            need_renew = deadline >= lease_tx + LEASE_S
+            if control_ok and need_renew and time.monotonic() >= renew_at:
                 # 运动结束前限制续租的阻塞时间，尾窗内只需服从采集结束时刻。
                 now = time.monotonic()
                 cutoff = min(end, last_keep + KEEP_TIMEOUT_S) if now < end else deadline
@@ -275,11 +278,13 @@ def run_wheels(link: Link, left: int, right: int, duration_ms: int, *, require_t
                     renew_at = end  # 剩余动作已覆盖，延后至停车后续租，避免刚到车端截止时申请确认。
                 else:
                     control_ok = _motion_ack(link, nm.DIAG_SUB, subscription, cutoff, start)
-                    renew_at = time.monotonic() + LEASE_RENEW_S
+                    if control_ok:
+                        lease_tx = now
+                        renew_at = lease_tx + LEASE_RENEW_S
             if not control_ok:
                 stop_by = min(end, possible_keep + KEEP_TIMEOUT_S)
                 deadline = stop_by + TAIL_S
-            wake_at = min(renew_at, deadline) if control_ok else deadline
+            wake_at = min(renew_at, deadline) if control_ok and need_renew else deadline
             if control_ok and end > last_keep + KEEP_TIMEOUT_S and keep_at < end:
                 wake_at = min(wake_at, keep_at)
             time.sleep(max(0, wake_at - time.monotonic()))

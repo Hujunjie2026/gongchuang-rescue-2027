@@ -104,7 +104,8 @@ def test_missing_sensor_prevents_movement(monkeypatch: pytest.MonkeyPatch, strea
 @pytest.mark.parametrize("failure,duration_ms", [("", 250), ("tail", 250), ("", 3000), ("renew", 3000),
                                                 ("match", 3000), ("start_ack", 3000), ("keep_ack", 3000),
                                                 ("late", 3000), ("old", 3000), ("inertial", 3000),
-                                                ("hwt_stale", 3000), ("hwt_frozen_baseline", 3000)])
+                                                ("hwt_stale", 3000), ("hwt_frozen_baseline", 3000),
+                                                ("unused_renew", 650), ("delayed_sub_ack", 1750)])
 def test_movement_and_stop_require_fresh_tail(monkeypatch: pytest.MonkeyPatch, failure: str, duration_ms: int,
                                              capsys: pytest.CaptureFixture[str]) -> None:
     """实际运动后独立验证静止；末尾失联不能沿用已收过的静止值宣布成功。"""
@@ -172,21 +173,28 @@ def test_movement_and_stop_require_fresh_tail(monkeypatch: pytest.MonkeyPatch, f
             if mid == nm.DIAG_SUB and fields[0]:
                 if self.moved_at is not None:
                     assert self.clock < deadline
-                if self.moved_at is not None and failure == "renew":
+                if self.moved_at is not None and failure in ("renew", "unused_renew"):
                     self.calls.append((mid, *fields))
                     return False, 1, None
                 self.lease_end = self.clock + 3
+                if failure == "delayed_sub_ack" and self.moved_at is None:
+                    self.profile = fields[1]
+                    self.sleep(.3)
             return super().send_cmd(mid, *fields)
 
     board = TrackBoard()
     monkeypatch.setattr(jog, "time", board)
     streams = frozenset({"enc", "imu", "hwt101", "tof"}) if failure in ("inertial", "hwt_stale", "hwt_frozen_baseline") else None
-    assert jog.run_wheels(board, 100, 100, duration_ms, require_streams=streams) is (failure in ("", "inertial"))
+    assert jog.run_wheels(board, 100, 100, duration_ms, require_streams=streams) is (
+        failure in ("", "inertial", "unused_renew", "delayed_sub_ack"))
     assert board.calls.count((nm.CMD_WHEELS, 100, 100, duration_ms)) == (0 if failure in ("old", "hwt_frozen_baseline") else 1)
     if failure in ("old", "start_ack", "late", "keep_ack"):
         assert sum(c[0] == nm.CMD_KEEP for c in board.calls) == int(failure == "keep_ack")
-    if duration_ms == 3000 and not failure:
-        assert board.calls.count((nm.DIAG_SUB, 6, 2)) >= 3
+    if (duration_ms == 3000 and not failure) or failure == "delayed_sub_ack":
+        assert board.calls.count((nm.DIAG_SUB, 6, 2)) == 2
+    if failure == "unused_renew":
+        assert board.calls.count((nm.DIAG_SUB, 6, 2)) == 1
+        assert (nm.DIAG_SUB, 0, 0) in board.calls
     if duration_ms < 500:
         assert all(c[0] != nm.CMD_KEEP for c in board.calls)
     if failure in ("renew", "match"):
