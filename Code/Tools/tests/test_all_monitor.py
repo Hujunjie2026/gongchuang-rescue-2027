@@ -119,6 +119,15 @@ def test_silent_listener_does_not_claim_reception(monkeypatch: pytest.MonkeyPatc
     assert board.clock == 3 and not board.calls
 
 
+@pytest.mark.parametrize("new_ms", [30, 8000])
+def test_unlock_after_radio_gap_counts_one_reboot(new_ms: int) -> None:
+    """断链后已启动变为等待按键即证明发生复位，与新 uptime 是否较小无关。"""
+    data = diag.Diagnostics()
+    for at, uptime, started in ((0, 2000, 0), (1, 3000, 1), (11, new_ms, 0)):
+        data.feed(nm.TLM_STATE, (uptime, started) + (0,) * 8, at)
+    assert data.resets == 1
+
+
 def test_no_fresh_state_means_no_commands(monkeypatch: pytest.MonkeyPatch) -> None:
     """缓存里的上次调试模式不构成当前的发包许可。"""
     board = Board()

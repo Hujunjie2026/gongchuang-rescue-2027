@@ -109,7 +109,8 @@ class Diagnostics:
         last = self.latest.get(mid)
         if mid == nm.TLM_STATE and last is not None:
             self.max_state_gap = max(self.max_state_gap, now - self.received[mid])
-            reboot = fields[0] != last[0] and not _advances(fields[0], last[0])
+            # 锁存后的 1→0 必经复位，即使断链很久、新 uptime 已超过旧值也能识别。
+            reboot = (last[1] == 1 and fields[1] == 0) or (fields[0] != last[0] and not _advances(fields[0], last[0]))
             if reboot or fields[1] != last[1]:
                 # 清除前一模式的残行、速度基准和样本；回绕不算重启，调试转比赛也不算重启。
                 self.resets += int(reboot)
