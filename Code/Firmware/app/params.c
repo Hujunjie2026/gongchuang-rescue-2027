@@ -6,9 +6,13 @@
  */
 #include "params.h"
 
+#include "FreeRTOS.h"
 #include "cmsis_os.h"
 #include "main.h"
 #include "param_blob.h"
+#include "params_boot.h"
+#include "safety_task.h"
+#include "task.h"
 #include "telemetry.h"
 #include "w25q16.h"
 
@@ -38,6 +42,8 @@ static const param_def_t defs[] = {
 static volatile int32_t values[PARAMS_N];
 /** 改值、读写 Flash 的互斥锁 */
 static osMutexId_t lock;
+/** 仅上电初始化置位；内部恢复第一次拿到参数锁时消费（包括读失败）。 */
+static bool boot_load_pending;
 static const osMutexAttr_t lock_attr = {.name = "params", .attr_bits = osMutexPrioInherit};
 /** 最近一次读到 / 写入的记录序号和扇区（-1 = 没有） */
 static uint32_t store_seq;
@@ -71,20 +77,6 @@ static void fill_defaults(void)
     }
 }
 
-/**
- * @brief 让「立即生效」的参数按当前值生效（load / defaults 整表改值之后调用）。
- *
- * 目前只有重发次数：交给 telemetry 任务重配射频（比赛模式下它会拒绝，比赛中本来也不改参数）。
- */
-static void apply_live(void)
-{
-    int32_t v = 0;
-    if (params_get(PARAM_NRF_RETRIES, &v))
-    {
-        (void)telemetry_set_retries((uint8_t)v);
-    }
-}
-
 void params_init(void)
 {
     lock = osMutexNew(&lock_attr);
@@ -92,16 +84,24 @@ void params_init(void)
     {
         Error_Handler();
     }
-    // 调度器还没启动，不拿锁；射频也还没配置，不用 apply_live（telemetry 配置时直接读参数）
+    // 调度器还没启动，不拿锁；telemetry 配置时直接读参数。
+    boot_load_pending = true;
     fill_defaults();
 }
 
-void params_reset_defaults(void)
+bool params_reset_defaults(void)
 {
     osMutexAcquire(lock, osWaitForever);
-    fill_defaults();
+    // 持互斥锁不能阻止 safety 抢占；将判定和整表 RAM 提交放在同一短临界区。
+    taskENTER_CRITICAL();
+    bool allowed = safety_mode() == MODE_DEBUG;
+    if (allowed)
+    {
+        fill_defaults();
+    }
+    taskEXIT_CRITICAL();
     osMutexRelease(lock);
-    apply_live();
+    return allowed;
 }
 
 /**
@@ -118,7 +118,11 @@ static bool read_sector(uint32_t addr, param_entry_t *e, size_t *n, uint32_t *se
     return w25q16_read(addr, buf, sizeof buf) && param_blob_decode(buf, sizeof buf, e, n, seq);
 }
 
-bool params_load(void)
+/** @brief 从双扇区恢复参数，启动任务和手动命令共用解码，但只有一次上电恢复可跨比赛锁。
+ * @param boot true 为内部上电恢复，false 为手动加载。
+ * @return 已应用合法记录返回 true。仅任务上下文可调用；参数互斥锁串行化整个事务。
+ */
+static bool load_record(bool boot)
 {
     static param_entry_t ea[PARAM_BLOB_MAX];
     static param_entry_t eb[PARAM_BLOB_MAX];
@@ -128,11 +132,24 @@ bool params_load(void)
     uint32_t sb = 0;
 
     osMutexAcquire(lock, osWaitForever);
+    // 手动调用既不能消费上电机会，也不能借尚未恢复之机绕过比赛锁。
+    if (boot ? !boot_load_pending : safety_mode() != MODE_DEBUG)
+    {
+        osMutexRelease(lock);
+        return false;
+    }
+    if (boot)
+    {
+        boot_load_pending = false;
+    }
     // 两个扇区都读，选合法且序号新的
     bool a_ok = read_sector(PARAMS_SECTOR_A, ea, &na, &sa);
     bool b_ok = read_sector(PARAMS_SECTOR_B, eb, &nb, &sb);
     int pick = param_blob_pick(a_ok, sa, b_ok, sb);
-    if (pick >= 0)
+    // SPI 读可能跨过启动点；只在 RAM 合并期间暂停任务切换，不屏蔽中断、不执行 I/O。
+    vTaskSuspendAll();
+    bool apply = pick >= 0 && (boot || safety_mode() == MODE_DEBUG);
+    if (apply)
     {
         const param_entry_t *e = (pick == 0) ? ea : eb;
         size_t n = (pick == 0) ? na : nb;
@@ -148,9 +165,19 @@ bool params_load(void)
         store_seq = (pick == 0) ? sa : sb;
         store_sector = pick;
     }
+    (void)xTaskResumeAll();
     osMutexRelease(lock);
-    apply_live();
-    return pick >= 0;
+    return apply;
+}
+
+bool params_load(void)
+{
+    return load_record(false);
+}
+
+bool params_boot_load_once(void)
+{
+    return load_record(true);
 }
 
 bool params_save(void)
@@ -176,8 +203,9 @@ bool params_save(void)
     int target = (store_sector == 0) ? 1 : 0;
     uint32_t addr = (target == 0) ? PARAMS_SECTOR_A : PARAMS_SECTOR_B;
     size_t len = param_blob_encode(e, n, seq, buf, sizeof buf);
-    bool ok = len > 0u && w25q16_erase_sector(addr) && w25q16_program(addr, buf, len) &&
-              w25q16_read(addr, back, len);
+    // 写前再查比赛锁；已受理的双扇区事务正常收尾，不为擦写 Flash 延迟 KEY0。
+    bool ok = len > 0u && safety_mode() == MODE_DEBUG && w25q16_erase_sector(addr) &&
+              w25q16_program(addr, buf, len) && w25q16_read(addr, back, len);
     for (size_t i = 0; ok && i < len; i++)
     {
         ok = back[i] == buf[i];
@@ -218,14 +246,16 @@ params_result_t params_set(uint16_t id, int32_t value)
         return PARAMS_OUT_OF_RANGE;
     }
     osMutexAcquire(lock, osWaitForever);
-    values[i] = value;
-    osMutexRelease(lock);
-    // 立即生效的参数：重发次数交给 telemetry 任务重配射频
-    if (id == PARAM_NRF_RETRIES)
+    // 等锁期间可能按下并松开 KEY0；最终判定与写 RAM 不能被 safety 任务分隔。
+    taskENTER_CRITICAL();
+    bool allowed = safety_mode() == MODE_DEBUG;
+    if (allowed)
     {
-        (void)telemetry_set_retries((uint8_t)value);
+        values[i] = value;
     }
-    return PARAMS_OK;
+    taskEXIT_CRITICAL();
+    osMutexRelease(lock);
+    return allowed ? PARAMS_OK : PARAMS_MATCH_LOCKED;
 }
 
 const param_def_t *params_table(uint32_t *n)

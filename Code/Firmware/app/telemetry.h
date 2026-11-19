@@ -97,15 +97,6 @@ bool telemetry_is_enabled(void);
 bool telemetry_request_burst(uint32_t ms);
 
 /**
- * @brief 改车端自动重发次数（nRF24L01+ SETUP_RETR.ARC；E 项实测选取用）。
- * @param n 0..15
- * @return 已受理返回 true；n 超范围或比赛模式返回 false
- *
- * 只置请求，任务下一轮重新配置射频生效（不写 Flash，复位后回到默认值 TLM_DEFAULT_RETRIES）。可在任意任务里调用。
- */
-bool telemetry_set_retries(uint8_t n);
-
-/**
  * @brief 取统计快照。
  * @param out 输出
  *

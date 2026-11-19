@@ -6,7 +6,7 @@
  * 掉电最多丢最后一次保存）；驱动 devices/w25q16.h。
  *
  * 用法：
- *   - 上电后（命令行任务自检之前）params_load() 一次：Flash 里有合法记录就用它覆盖默认值，没有就全用默认值；
+ *   - 上电恢复独立于手动 load：即使 KEY0 已启动，也会在自检前尝试一次；
  *   - params_get() 任意任务随时读；params_set() 改内存里的值（范围检查，只读参数拒绝），立即生效；
  *   - params_save() 才写 Flash（擦除 45–400 ms），由命令行 `param save` 触发。
  * 比赛模式下：PARAM_SET 在 nRF 把关处就被丢弃，命令行 `param` 只放行不带参数的查看。
@@ -28,13 +28,14 @@
 #define PARAM_SPD_KI 0x0102u        /**< 速度环积分增益 ×1000（可写） */
 #define PARAM_SPD_KFF 0x0103u       /**< 速度环前馈增益 ×1000（可写） */
 
-/** params_set 的结果，数值与 PARAM_VALUE.status 一致（nrf_msg.h NRF_PARAM_*） */
+/** params_set 的结果；除本地比赛锁标记外，数值与 PARAM_VALUE.status 一致。 */
 typedef enum
 {
     PARAMS_OK = 0,           /**< 已生效 */
     PARAMS_UNKNOWN = 1,      /**< 没有这个编号 */
     PARAMS_READ_ONLY = 2,    /**< 只读 */
     PARAMS_OUT_OF_RANGE = 4, /**< 超出范围，没改 */
+    PARAMS_MATCH_LOCKED,     /**< 仅内部表示比赛锁拒绝；无线静默丢弃，不编码到应答。 */
 } params_result_t;
 
 /** 一个参数的定义（打印用） */
@@ -55,7 +56,7 @@ void params_init(void);
 
 /**
  * @brief 从 Flash 读回参数（两个扇区里合法且最新的那份；Flash 里没有的编号保持默认值，范围外的值丢弃）。
- * @return 读到合法记录返回 true；没有记录（首次使用）或读失败返回 false（全部用默认值）
+ * @return 合法记录已应用返回 true；没有记录、读失败或进入比赛模式返回 false，保留原值。
  *
  * 读约 400 字节 SPI，几 ms。只能在任务里调用。
  */
@@ -71,10 +72,11 @@ bool params_save(void);
 
 /**
  * @brief 恢复全部默认值（只改内存，要永久生效再 params_save）；重发次数等立即生效的参数随之生效。
+ * @return 已恢复返回 true；进入比赛模式后保留原值，返回 false。
  *
  * 只能在任务里调用（拿锁）。
  */
-void params_reset_defaults(void);
+bool params_reset_defaults(void);
 
 /**
  * @brief 读一个参数。
@@ -92,7 +94,7 @@ bool params_get(uint16_t id, int32_t *value);
  * @param value 新值
  * @return 见 params_result_t
  *
- * 可写参数里有「立即生效」动作的（重发次数）在这里调用对应模块。任意任务可调，不能在中断里调用。
+ * 遥测任务按已提交的重发次数配置射频。任意任务可调，不能在中断里调用。
  */
 params_result_t params_set(uint16_t id, int32_t value);
 

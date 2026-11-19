@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "battery.h"
+#include "FreeRTOS.h"
 #include "cmsis_os.h"
 #include "hwt101.h"
 #include "main.h"
@@ -20,6 +21,7 @@
 #include "params.h"
 #include "safety_task.h"
 #include "selftest.h"
+#include "task.h"
 #include "time_us.h"
 #include "vision_link.h"
 
@@ -30,8 +32,6 @@
 #define TLM_QUIET_MS 50u
 /** 静默窗口最多让一包遥测顺延多久（ms）：命令超过 20 Hz 时静默窗口会一直被续上，加上限保证遥测不断 */
 #define TLM_QUIET_MAX_DEFER_MS 200u
-/** 车端自动重发次数上限（SETUP_RETR.ARC 4 位，nRF24L01+ 手册 Table 28） */
-#define TLM_RETRIES_MAX 15u
 /** 任务栈：只用到一个 256 字节的帧解析器（静态分配）和几个 32 字节缓冲，不打印日志；512 个字（2 KB） */
 #define TLM_STACK_BYTES (512u * 4u)
 /** 等一包发完的超时（ms）：最多 16 次发送 × (间隔 1 ms + 包长约 0.2 ms) ≈ 19 ms，留到 30 ms */
@@ -56,7 +56,7 @@ _Static_assert(PARAMS_OK == NRF_PARAM_OK && PARAMS_UNKNOWN == NRF_PARAM_UNKNOWN 
                    PARAMS_READ_ONLY == NRF_PARAM_READ_ONLY && PARAMS_OUT_OF_RANGE == NRF_PARAM_OUT_OF_RANGE,
                "params_result_t must match NRF_PARAM_*");
 
-/** 链路射频配置（T7 实测，见文件头）；retries 可由 telemetry_set_retries 在运行时改（E 项实测） */
+/** 链路射频配置（T7 实测，见文件头）；重发次数跟随参数表已受理的值。 */
 static nrf24_cfg_t link_cfg = {
     .channel = TELEMETRY_CHANNEL, // 2.476 GHz：RPD 扫描最干净、在 2.4835 GHz ISM 上限以内（T7）
     .rate = NRF24_RATE_2M,    // 收发器 AT? 回读 2 Mbps
@@ -86,9 +86,6 @@ static volatile bool radio_idle;
 /** 吞吐量测试请求（ms，0 = 无请求）和清零请求 */
 static volatile uint32_t burst_req_ms;
 static volatile bool reset_req;
-/** 改重发次数的请求（0..15；RETRIES_NO_REQ = 无请求），由任务执行 */
-#define RETRIES_NO_REQ 0xFFu
-static volatile uint8_t retries_req = RETRIES_NO_REQ;
 
 /** 任务私有：命令去重状态、静默窗口结束时刻（系统节拍） */
 static nrf_dedup_t dedup;
@@ -250,9 +247,15 @@ static void on_frame(uint8_t msg_id, uint8_t seq, const uint8_t *payload, size_t
         case NRF_MSG_PARAM_SET:
         {
             // 改内存里的值（范围检查，立即生效）；永久保存要在命令行 `param save`。应答带回改后的当前值
-            st.rx_param_set++;
             int32_t v = 0;
             params_result_t r = params_set(in.u.param_set.id, in.u.param_set.value);
+            // 等参数锁期间可能已启动；与入口拒绝一致，静默丢弃，不上报新协议状态。
+            if (r == PARAMS_MATCH_LOCKED)
+            {
+                st.rx_denied++;
+                return;
+            }
+            st.rx_param_set++;
             bool known = params_get(in.u.param_set.id, &v);
             out.id = NRF_MSG_PARAM_VALUE;
             out.u.param_value = (nrf_param_value_t){cmd_seq, in.u.param_set.id, (uint8_t)r, known ? v : 0};
@@ -521,11 +524,11 @@ static void telemetry_task(void *argument)
         }
 
         // 改重发次数的请求：只改 SETUP_RETR 一项也要整套重配（nrf24_configure 会先回到待机），配完回到接收
-        uint8_t rr = retries_req;
-        if (rr != RETRIES_NO_REQ)
+        int32_t retries;
+        if (params_get(PARAM_NRF_RETRIES, &retries) && retries != link_cfg.retries)
         {
-            retries_req = RETRIES_NO_REQ;
-            link_cfg.retries = rr;
+            // 直接读取已提交的值，避免独立的请求标志与参数表失步。
+            link_cfg.retries = (uint8_t)retries;
             st.radio_ok = nrf24_configure(&link_cfg) && nrf24_rx_start();
             // 重配失败：交出射频、回到「未激活」，下一轮走正常的重新配置与重试流程
             if (!st.radio_ok)
@@ -626,24 +629,29 @@ void telemetry_start(void)
 
 bool telemetry_enable(bool on)
 {
-    // 比赛模式下不允许关闭（命令行把关之后才切换到比赛模式的竞争情况在这里兜底）
-    if (!on && safety_mode() == MODE_MATCH)
+    // 模式检查和开关写入不能被 safety 任务拆开，否则旧的关闭请求可能覆盖比赛重开。
+    taskENTER_CRITICAL();
+    if (!on && safety_mode() != MODE_DEBUG)
     {
+        taskEXIT_CRITICAL();
         return false;
     }
+    if (!on)
+    {
+        radio_idle = false; // 等任务交出射频后重新确认。
+    }
+    enabled = on;
+    taskEXIT_CRITICAL();
     if (on)
     {
-        enabled = true;
         return true;
     }
-    // 关闭：先清 idle 再清 enabled，任务进入关闭分支、交出射频后把 idle 置 true；等到了才算成功
-    radio_idle = false;
-    enabled = false;
-    for (uint32_t w = 0; !radio_idle && w < TLM_OFF_WAIT_MS; w++)
+    // 不持临界区等射频释放；若比赛已重开链路，则关闭请求不算成功。
+    for (uint32_t w = 0; !enabled && !radio_idle && w < TLM_OFF_WAIT_MS; w++)
     {
         osDelay(1);
     }
-    return radio_idle;
+    return radio_idle && !enabled && safety_mode() == MODE_DEBUG;
 }
 
 bool telemetry_is_enabled(void)
@@ -658,17 +666,6 @@ bool telemetry_request_burst(uint32_t ms)
         return false;
     }
     burst_req_ms = ms;
-    return true;
-}
-
-bool telemetry_set_retries(uint8_t n)
-{
-    // 比赛模式下不允许改链路参数（命令行已把关，这里兜底）
-    if (n > TLM_RETRIES_MAX || safety_mode() != MODE_DEBUG)
-    {
-        return false;
-    }
-    retries_req = n;
     return true;
 }
 

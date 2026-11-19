@@ -33,23 +33,6 @@ void match_lock_init(match_lock_t *m)
     m->stable_ms = 0;
 }
 
-/**
- * @brief 进入比赛模式（单向）。
- * @param m 状态
- * @return 本次调用改变了模式返回 true，原本就是比赛模式返回 false
- *
- * 可重入（只改 *m）。
- */
-static bool enter_match(match_lock_t *m)
-{
-    if (m->mode == MODE_MATCH)
-    {
-        return false;
-    }
-    m->mode = MODE_MATCH;
-    return true;
-}
-
 bool match_lock_key_sample(match_lock_t *m, bool pressed)
 {
     // 比赛模式是终态：不再看按键，复位才能离开
@@ -87,19 +70,19 @@ bool match_lock_key_sample(match_lock_t *m, bool pressed)
             }
             return false;
         case MATCH_KEY_PRESSED:
-        default:
             // 稳定松开：手指已离开车身，进入比赛模式
             if (m->stable_ms >= MATCH_KEY_RELEASE_MS)
             {
-                return enter_match(m);
+                m->mode = MODE_MATCH;
+                return true;
             }
             return false;
+        default:
+            // 未知阶段不能算有效按压；重新等待上膛，不启动。
+            m->stage = MATCH_KEY_WAIT_ARM;
+            m->stable_ms = 0;
+            return false;
     }
-}
-
-bool match_lock_force(match_lock_t *m)
-{
-    return enter_match(m);
 }
 
 bool match_gate_cli(run_mode_t mode, int argc, char *const argv[])

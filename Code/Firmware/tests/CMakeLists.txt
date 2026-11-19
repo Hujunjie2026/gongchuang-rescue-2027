@@ -43,6 +43,10 @@ fw_add_test(test_maix_link test_maix_link.c vec_util.c ${FW_DIR}/protocol/maix_l
 fw_add_test(test_maix_msg test_maix_msg.c vec_util.c ${FW_DIR}/protocol/maix_msg.c)
 fw_add_test(test_time_sync test_time_sync.c ${FW_DIR}/protocol/time_sync.c)
 fw_add_test(test_match_lock test_match_lock.c ${FW_DIR}/safety/match_lock.c)
+
+fw_add_test(test_params_lock test_params_lock.c ${FW_DIR}/app/params.c ${FW_DIR}/protocol/param_blob.c ${FW_DIR}/protocol/crc16.c ${FW_DIR}/safety/match_lock.c)
+target_include_directories(test_params_lock PRIVATE ${FW_DIR}/app ${CMAKE_CURRENT_SOURCE_DIR}/params_host)
+
 fw_add_test(test_nrf_msg test_nrf_msg.c vec_util.c ${FW_DIR}/protocol/nrf_msg.c ${FW_DIR}/safety/match_lock.c)
 fw_add_test(test_nrf_diag test_nrf_diag.c ${FW_DIR}/app/nrf_diag.c)
 target_include_directories(test_nrf_diag PRIVATE ${FW_DIR}/app ${FW_DIR}/bsp)

@@ -78,15 +78,6 @@ void match_lock_init(match_lock_t *m);
 bool match_lock_key_sample(match_lock_t *m, bool pressed);
 
 /**
- * @brief 不经按键直接进入比赛模式（台架测试比赛模式锁用；比赛时只用 KEY0）。
- * @param m 状态
- * @return 本次调用导致进入 MODE_MATCH 时返回 true；已经是 MODE_MATCH 时返回 false
- *
- * 只能让锁变得更严，不存在反方向的函数。可重入（只改 *m）；同一个 *m 只能有一个调用者。
- */
-bool match_lock_force(match_lock_t *m);
-
-/**
  * @brief 命令行（USART1）命令的把关：比赛模式下只放行只读命令。
  * @param mode 当前模式
  * @param argc 参数个数（含命令名），≥ 1

@@ -189,9 +189,10 @@ cli_result_t sys_cmd_param(int argc, char *argv[])
     if (argc == 4 && strcmp(argv[1], "set") == 0 && parse_param_id(argv[2], &id) &&
         cli_parse_i32(argv[3], INT32_MIN, INT32_MAX, &value))
     {
-        static const char *const why[] = {"ok", "unknown id", "read-only", "?", "out of range"};
+        static const char *const why[] = {"ok", "unknown id", "read-only", "?", "out of range", "match locked"};
         params_result_t r = params_set(id, value);
-        log_printf("param set 0x%04X = %" PRId32 ": %s\r\n", id, value, why[(unsigned)r < 5u ? (unsigned)r : 3u]);
+        const char *reason = (unsigned)r < sizeof why / sizeof why[0] ? why[r] : "?";
+        log_printf("param set 0x%04X = %" PRId32 ": %s\r\n", id, value, reason);
         return r == PARAMS_OK ? CLI_OK : CLI_ERR_HANDLER;
     }
     // save / load / defaults
@@ -204,12 +205,17 @@ cli_result_t sys_cmd_param(int argc, char *argv[])
     }
     if (argc == 2 && strcmp(argv[1], "load") == 0)
     {
-        log_printf("param load: %s\r\n", params_load() ? "record found" : "no valid record, defaults kept");
-        return CLI_OK;
+        bool ok = params_load();
+        log_printf("param load: %s\r\n", ok ? "record found" : "not applied, current values kept");
+        return ok ? CLI_OK : CLI_ERR_HANDLER;
     }
     if (argc == 2 && strcmp(argv[1], "defaults") == 0)
     {
-        params_reset_defaults();
+        if (!params_reset_defaults())
+        {
+            log_printf("param defaults: match locked\r\n");
+            return CLI_ERR_HANDLER;
+        }
         log_printf("param defaults restored in RAM ('param save' to persist)\r\n");
         return CLI_OK;
     }

@@ -166,17 +166,14 @@ void test_match_is_sticky_against_any_key_activity(void)
     TEST_ASSERT_EQUAL(MODE_MATCH, m.mode);
 }
 
-/** @brief match_lock_force 只在第一次返回 true；之后按键判定不再报告进入。 */
-void test_force_enters_once(void)
+/** @brief 未知按键阶段不能被当成有效按下；必须重新上膛再按放。 */
+void test_invalid_stage_cannot_start_on_release(void)
 {
-    TEST_ASSERT_TRUE(match_lock_force(&m));
-    TEST_ASSERT_EQUAL(MODE_MATCH, m.mode);
-    TEST_ASSERT_FALSE(match_lock_force(&m));
-    // 之后按键判定不会再报告一次进入
-    TEST_ASSERT_EQUAL_INT(0, feed(false, MATCH_KEY_ARM_MS));
-    TEST_ASSERT_EQUAL_INT(0, feed(true, 100));
-    TEST_ASSERT_EQUAL_INT(0, feed(false, 100));
-    TEST_ASSERT_EQUAL(MODE_MATCH, m.mode);
+    m.stage = (match_key_stage_t)99;
+    TEST_ASSERT_EQUAL_INT(0, feed(false, MATCH_KEY_RELEASE_MS));
+    TEST_ASSERT_EQUAL(MODE_DEBUG, m.mode);
+    arm_and_press();
+    TEST_ASSERT_TRUE(match_lock_key_sample(&m, false));
 }
 
 /* ---------- 命令行把关 ---------- */
@@ -296,7 +293,7 @@ int main(void)
     RUN_TEST(test_release_bounce_restarts_release_counter);
     RUN_TEST(test_long_hold_starts_on_release);
     RUN_TEST(test_match_is_sticky_against_any_key_activity);
-    RUN_TEST(test_force_enters_once);
+    RUN_TEST(test_invalid_stage_cannot_start_on_release);
     RUN_TEST(test_cli_debug_allows_everything);
     RUN_TEST(test_cli_match_allows_read_only_queries);
     RUN_TEST(test_cli_match_denies_control_and_state_changes);

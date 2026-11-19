@@ -79,14 +79,6 @@ run_mode_t safety_mode(void);
 bool safety_match_elapsed_ms(uint32_t *elapsed_ms);
 
 /**
- * @brief 请求不经按键进入比赛模式（命令行 `mode match`，台架测试比赛模式锁用；比赛时只用 KEY0）。
- *
- * 只置一个请求标志，由 safety 任务在下一个 1 ms 周期里执行，保证比赛模式锁只有一个写者。
- * 可在任何任务里调用。
- */
-void safety_request_match(void);
-
-/**
  * @brief 命令行把关函数（cli_gate_t 形式），按当前模式调用 match_gate_cli()。
  * @param argc 参数个数，含命令名
  * @param argv 参数，argv[0] 是命令名

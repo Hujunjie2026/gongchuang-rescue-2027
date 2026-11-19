@@ -24,7 +24,7 @@
 #include "motor.h"
 #include "nrf24.h"
 #include "nrf_cmd.h"
-#include "params.h"
+#include "params_boot.h"
 #include "safety_task.h"
 #include "selftest.h"
 #include "sensor_cmd.h"
@@ -69,9 +69,6 @@
 
 /** vlink reset 后等 vision_link 任务执行清零的时间（ms）：它每 2 ms 一轮，留足余量 */
 #define CLI_VLINK_RESET_WAIT_MS 10u
-
-/** mode match 之后等 safety 任务执行切换的时间（ms）：它每 1 ms 一轮，等 2 ms 一定已经切换 */
-#define CLI_MODE_SWITCH_WAIT_MS 2u
 
 /** uart loop 命令允许的串口号范围：2 = USART2（MaixCAM2 链路），3 = USART3（PD8↔PD9 自环） */
 #define CLI_UART_LOOP_PORT_MIN 2
@@ -124,7 +121,7 @@ static const cli_cmd_t commands[] = {
     {"wdg", 0, 1, sys_cmd_wdg, "wdg [test]  watchdog: task check-in ages, reset cause; 'test' forces an IWDG reset"},
     {"top", 0, 1, sys_cmd_top, "top [ms]  per-task CPU %, min free stack, heap, reset cause (T15)"},
     {"hwt", 0, 2, sensor_cmd_hwt, "hwt [detect | read <ms> | rate200 | cal start|stop | zero | loopback]  HWT101 (untested, T5)"},
-    {"mode", 0, 1, cmd_mode, "mode [match]  show debug/match mode; 'match' = bench test of the lock (use KEY0 in a real match)"},
+    {"mode", 0, 0, cmd_mode, "mode  show debug/match mode (start with KEY0)"},
 };
 static const size_t command_count = sizeof commands / sizeof commands[0];
 
@@ -555,27 +552,18 @@ static cli_result_t cmd_reboot(int argc, char *argv[])
 }
 
 /**
- * @brief mode [match]：打印当前运行模式；带 match 时不经 KEY0 进入比赛模式（台架测试比赛模式锁用）。
- * @param argc 1 或 2（cli_dispatch 已检查）
- * @param argv argv[1] 可选，只接受 "match"
- * @return 参数合法返回 CLI_OK，否则打印用法并返回 CLI_ERR_HANDLER
+ * @brief mode：只查询当前模式及比赛用时，不改变模式。
+ * @param argc 固定为 1（cli_dispatch 已检查）
+ * @param argv 命令名，无参数
+ * @return CLI_OK
  *
  * 比赛模式下只放行不带参数的 mode（safety/match_lock.c 白名单），比赛模式本身只能由复位退出。
  * 在命令行任务里由 cli_dispatch 调用，不能在中断里调用。
  */
 static cli_result_t cmd_mode(int argc, char *argv[])
 {
-    if (argc == 2)
-    {
-        if (strcmp(argv[1], "match") != 0)
-        {
-            log_printf("usage: mode [match]\r\n");
-            return CLI_ERR_HANDLER;
-        }
-        // 只置请求，由 safety 任务在 1 ms 内执行；稍等再打印，读到的就是切换后的状态
-        safety_request_match();
-        osDelay(CLI_MODE_SWITCH_WAIT_MS);
-    }
+    (void)argc;
+    (void)argv;
 
     uint32_t elapsed_ms;
     if (safety_match_elapsed_ms(&elapsed_ms))
@@ -649,7 +637,7 @@ void cli_task(void *argument)
     // 第 3 步：等过 nRF24L01+ 的上电复位时间，再自动自检一次
     osDelay(CLI_SELFTEST_DELAY_MS);
     // 参数从 W25Q16 读回（telemetry 任务等自检做完才配置射频，所以重发次数等参数在那之前就绪）
-    log_printf("[params] %s\r\n", params_load() ? "loaded from flash" : "no record in flash, using defaults");
+    log_printf("[params] %s\r\n", params_boot_load_once() ? "loaded from flash" : "no record in flash, using defaults");
     selftest_run();
 
     // 接收没启动成功（只可能是堆不够）：报告后就此休眠，不进入读命令的循环，避免空转占 CPU
