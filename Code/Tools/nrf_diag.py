@@ -355,8 +355,34 @@ def run_diagnostics(link: Link, profile: str, mask: int, seconds: float) -> bool
     return ok
 
 
-def run_all(link: Link, seconds: float, passive: bool = False) -> bool:
-    """实时显示全部器件；seconds 为正数；passive 在赛前调试状态也禁止查询和订阅。"""
+def listen_all(link: Link, seconds: float | None) -> bool:
+    """监听指定正秒数，None 表示直到人工退出；限时结束时返回状态是否新鲜。主线程只收不发。"""
+    from device_view import render_devices
+
+    data = Diagnostics()
+    deadline = None if seconds is None else time.monotonic() + seconds
+    with link.lock:
+        link.diagnostics = data
+    try:
+        while True:
+            now = time.monotonic()
+            with link.lock:
+                data.tof.expire(now)
+                lines = render_devices(data, now)
+                last = data.received.get(nm.TLM_STATE, float("-inf"))
+            print("\n".join(lines), flush=True)
+            if deadline is not None and now >= deadline:
+                return now - last < STATE_WAIT_S
+            time.sleep(1.0 if deadline is None else min(1.0, deadline - now))
+    finally:
+        with link.lock:
+            link.diagnostics = None
+        print(f"listener state_samples={data.fresh[nm.TLM_STATE]} "
+              f"max_state_gap_ms={data.max_state_gap * 1000:.0f} observed_reboots={data.resets}")
+
+
+def run_all(link: Link, seconds: float) -> bool:
+    """台架计划专用：在启动前订阅诊断，seconds 为正秒数；启动后不再发上行。"""
     from device_view import render_devices
 
     data = Diagnostics()
@@ -389,7 +415,7 @@ def run_all(link: Link, seconds: float, passive: bool = False) -> bool:
             if state[1] != 0:
                 # 比赛锁不可在本次启动中退出；固件负责撤销旧租约，PC 不再发停订。
                 subscribed = False
-            elif not passive and not started:
+            elif not started:
                 _, _, reply = link.send_cmd(nm.PARAM_GET, CAPABILITY_ID)
                 with link.lock:
                     mode = data.latest[nm.TLM_STATE][1]
@@ -400,7 +426,7 @@ def run_all(link: Link, seconds: float, passive: bool = False) -> bool:
                     print(issue)
                     return False
                 started = True
-            if not passive and state[1] == 0 and now < deadline and now >= next_renew:
+            if state[1] == 0 and now < deadline and now >= next_renew:
                 # ACK 丢失时车上也可能已订阅，因此在发送前记账，退出时尽力停订。
                 subscribed = True
                 if not _subscribe(link, sum(STREAMS.values()), PROFILES["mid"]):

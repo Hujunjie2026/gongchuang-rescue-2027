@@ -4,7 +4,7 @@ import time
 from test_nrf_diag import Board
 import nrf_diag as diag
 import nrf_msg as nm
-from nrf_term import Link, encode_frame
+from nrf_term import encode_frame
 
 
 def test_debug_missing_imu_still_shows_encoders(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -46,7 +46,8 @@ def test_match_transition_keeps_receiving_without_renew_or_stop(monkeypatch: pyt
         board.diagnostics.feed(nm.TLM_ENCODER, (int(board.clock * 1e6), 123, 456), board.clock)
     monkeypatch.setattr(board, "sleep", sleep_transition)
     monkeypatch.setattr(diag, "time", board)
-    assert diag.run_all(board, 2, passive=passive)
+    monitor = diag.listen_all if passive else diag.run_all
+    assert monitor(board, 2)
     assert board.calls == ([] if passive else [(nm.PARAM_GET, 240), (nm.DIAG_SUB, 15, 2)])
 
 
@@ -65,7 +66,8 @@ def test_mode_change_discards_partial_grid_and_old_samples() -> None:
     assert d.previous_encoder is None and nm.TLM_HWT101 not in d.latest
 
 
-def test_passive_radio_receives_state_and_never_writes_bytes() -> None:
+@pytest.mark.parametrize("extra", [[], ["--passive"]])
+def test_passive_radio_receives_state_and_never_writes_bytes(monkeypatch: pytest.MonkeyPatch, extra: list[str]) -> None:
     """在真实帧解析边界验证从调试转比赛的全被动模式不调用串口 write。"""
     class Radio:
         """每 10 ms 输入一个合法状态帧；记录所有尝试写出的字节。"""
@@ -83,12 +85,38 @@ def test_passive_radio_receives_state_and_never_writes_bytes() -> None:
             """记录上行，任何一条都应导致本测试不通过。"""
             self.writes.append(data)
     radio = Radio()
-    link = Link(radio)
-    try:
-        assert diag.run_all(link, .25, passive=True)
-    finally:
-        link.close()
+    import nrf_term
+    import sys
+    monkeypatch.setattr(radio, "close", lambda: None, raising=False)
+    monkeypatch.setattr(nrf_term, "open_port", lambda *_: radio)
+    monkeypatch.setattr(sys, "argv", ["nrf_term", "--port", "unused", "--all", "--seconds", ".25", *extra])
+    nrf_term.main()
     assert radio.idx >= 5 and not radio.writes
+
+
+def test_listener_recovers_without_pc_intervention(monkeypatch: pytest.MonkeyPatch,
+                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    """模拟赛前无信号、热身时长间隙和主控重启，监听不能退出或写上行。"""
+    board = Board()
+    def receive(seconds: float) -> None:
+        """在第 3 秒和第 7 秒发布状态，中间空窗超过状态新鲜阈值。"""
+        board.clock += seconds
+        if board.clock in (3, 7):
+            board.diagnostics.feed(nm.TLM_STATE, (100 if board.clock == 3 else 1, 1) + (0,) * 8, board.clock)
+    monkeypatch.setattr(board, "sleep", receive)
+    monkeypatch.setattr(diag, "time", board)
+    assert diag.listen_all(board, 7)
+    assert board.clock == 7 and not board.calls and board.diagnostics is None
+    assert "state_samples=2 max_state_gap_ms=4000 observed_reboots=1" in capsys.readouterr().out
+
+
+def test_silent_listener_does_not_claim_reception(monkeypatch: pytest.MonkeyPatch) -> None:
+    """监听窗口全程无广播时不应误报成功，也不能用探测或订阅唤醒车辆。"""
+    board = Board()
+    monkeypatch.setattr(board, "sleep", lambda seconds: setattr(board, "clock", board.clock + seconds))
+    monkeypatch.setattr(diag, "time", board)
+    assert not diag.listen_all(board, 3)
+    assert board.clock == 3 and not board.calls
 
 
 def test_no_fresh_state_means_no_commands(monkeypatch: pytest.MonkeyPatch) -> None:

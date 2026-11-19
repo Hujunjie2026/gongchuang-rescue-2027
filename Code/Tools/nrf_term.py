@@ -5,6 +5,7 @@
 
 功能：
 - 默认：每秒打印主控状态、HWT101 航向/角速度和收帧速率；过期航向不显示，结束时按 seq 统计丢帧。
+- ``--all``：持续监听车端已广播的通道，启动前后均不发指令；仅在赛后 Ctrl+C 退出。
 - ``--diag snapshot|low|mid|high|bench``：单帧点阵、持续只读诊断或逐档实测；持续模式每 1.5 秒续租。
 - ``--capture SECONDS``：在调试模式静置采集，默认读取 BMI323 和 HWT101。
 - ``--streams enc,imu,hwt101,tof``：为采集或运动选择通道；运动需要 enc，默认 enc,tof。
@@ -45,7 +46,7 @@ from pathlib import Path
 import serial
 
 import nrf_msg as nm
-from nrf_diag import Diagnostics, PROFILES, STREAMS, STATE_WAIT_S, run_all, run_diagnostics
+from nrf_diag import Diagnostics, PROFILES, STREAMS, STATE_WAIT_S, listen_all, run_diagnostics
 from nrf_inertial import run_capture
 from nrf_jog import run_wheels, valid_wheels
 from nrf_plan import INERTIAL_STREAMS, WHEEL_STREAMS, load_plan, parse_streams, run_plan, valid_seconds
@@ -103,7 +104,7 @@ class Link:
         self.latest: dict[int, tuple[int, ...]] = {}
         self.hwt_received_s: float | None = None  # PC 单调时钟，不与主控毫秒计数直接相减
         self.diagnostics: Diagnostics | None = None
-        self.monitor_debug_only = False  # --all 每次重发前复核最近的车端模式
+        self.monitor_debug_only = False  # 台架诊断每次重发前复核最近的启动状态。
         self.pongs: dict[int, int] = {}      # PING seq → RTT µs
         self.burst_idx: list[int] = []       # 收到的 TEST_BURST idx
         self.acks: dict[int, tuple[int, tuple[int, ...]]] = {}  # 命令序号 → (应答编号, 字段)
@@ -447,10 +448,10 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", required=True, help="USB nRF 收发器串口")
     ap.add_argument("--cli", help="主控命令行串口（--burst 需要）")
-    ap.add_argument("--seconds", type=float, default=10.0, help="监视时长；诊断基准为每档时长（秒）")
+    ap.add_argument("--seconds", type=float, help="时长（秒）；--all 默认持续监听，其他功能默认 10 秒")
     ap.add_argument("--diag", choices=(*PROFILES, "bench"), help="完整点阵快照、分档持续读取或逐档测量")
-    ap.add_argument("--all", action="store_true", help="统一只读监视，调试模式订阅全部诊断，比赛模式只接收")
-    ap.add_argument("--passive", action="store_true", help="仅配合 --all：从赛前开始完全不发上行")
+    ap.add_argument("--all", action="store_true", help="显示全部已广播的数据，从打开串口起只接收")
+    ap.add_argument("--passive", action="store_true", help="兼容旧命令；--all 已经全程只接收")
     ap.add_argument("--streams", help="逗号分隔；采集/运动可选 enc,tof,imu,hwt101，--diag 可选 imu,tof,enc,health")
     ap.add_argument("--ping", type=int, help="发多少个 PING")
     ap.add_argument("--ping-hz", type=float, default=20.0, help="PING 频率")
@@ -469,6 +470,9 @@ def main() -> None:
     ap.add_argument("--cmd-test", type=float, metavar="SECONDS", help="命令可靠性测试时长（秒）")
     ap.add_argument("--cmd-hz", type=float, default=10.0, help="命令可靠性测试的命令频率")
     args = ap.parse_args()
+    listen_seconds = args.seconds
+    if args.seconds is None:
+        args.seconds = 10.0
     wheels = (args.jog[0], *args.jog) if args.jog is not None else args.wheels
     if wheels is not None or args.plan is not None or args.capture is not None:
         if wheels is not None and not valid_wheels(*wheels):
@@ -519,7 +523,10 @@ def main() -> None:
         elif wheels is not None:
             success = run_wheels(link, *wheels, require_streams=selected)
         elif args.all:
-            success = run_all(link, args.seconds, passive=args.passive)
+            try:
+                success = listen_all(link, listen_seconds)
+            except KeyboardInterrupt:
+                print("监听已结束")
         elif args.diag:
             success = run_diagnostics(link, args.diag, mask, args.seconds)
         elif args.ping:

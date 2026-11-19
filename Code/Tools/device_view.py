@@ -39,7 +39,7 @@ def render_devices(d: Diagnostics, now_s: float) -> list[str]:
         vbat = f"{mv / 1000:.2f}V" if mv else "unavailable"
         vision = "online" if flags & nm.FLAG_VISION_ONLINE else "offline"
         selftest = "failed" if flags & nm.FLAG_SELFTEST_FAIL else "no_failure_flag"
-        mode_name = f"match({match_ms}ms)" if mode else "debug"
+        mode_name = f"started({match_ms}ms)" if mode else "waiting_for_key"
         lines.append(f"STM32 {mode_name} uptime_ms={ms} vbat={vbat} selftest={selftest} "
                      f"GT24 rx={rx} denied={denied} tx_fail={fail} cmd_exec={executed} | MaixCAM2 link={vision}")
     else:
