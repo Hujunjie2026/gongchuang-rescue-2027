@@ -37,3 +37,6 @@ bool hwt101_latest(uint32_t *ms, int16_t *yaw, int32_t *rate)
 { (void)ms; (void)yaw; (void)rate; return false; }
 bool imu_get(imu_sample_t *out) { (void)out; return false; }
 uint32_t time_us(void) { return 0; }
+
+/** @brief 主机备份域只模拟四个水位寄存器，无外部晶振等待。 */
+void archive_clock_prepare(void) {}

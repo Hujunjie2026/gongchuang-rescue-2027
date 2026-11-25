@@ -6,12 +6,12 @@
 #include "route_runner.h"
 /** @brief 启动唯一拥有路线及日志的静态任务，仅在应用初始化调用一次。 */
 void route_test_start(void);
-/** @brief KEY0 稳定松开后尝试启动；维护、停车或活动轮期间不排队。仅 safety 任务调用。 */
+/** @brief KEY0 稳定松开后尝试启动；删除维护、停车或活动轮期间不排队。仅 safety 任务调用。 */
 void route_test_key_start(void);
 /** @brief 设置 KEY1 禁启并在按下时立即撤驱动、投递 STOP。held 为消抖电平，仅任务调用。 */
 void route_test_key_stop(bool held);
 struct archive_request;
-/** @brief 有线 CLI 同步借出非空归档请求，排队至完成均禁止 START；邮箱占用返回 false。 */
+/** @brief 有线 CLI 同步借出非空归档请求，只读查询让位于启停；COMMIT 从排队至完成禁止新 START。邮箱繁忙返回 false。 */
 bool route_test_maintenance(struct archive_request *request);
 /** @brief 遥测任务提交 22 字节启停请求；true 表示将有本事务回执，同类槽满返回 false。
  * START 领取期限 50 ms；STOP 匹配活动轮或通配时立即撤驱动，匹配等待轮时取消其启动。 */

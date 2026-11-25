@@ -173,7 +173,7 @@ static void attempt_starts(void)
 /** @brief COM3 同步入口模拟探卡或擦除，返回后重新调度检查是否残留启动。 */
 static void maintain(void)
 {
-    archive_request_t archive = {.op = ARCHIVE_STATUS};
+    archive_request_t archive = {.op = ARCHIVE_COMMIT};
     TEST_ASSERT_TRUE(route_test_maintenance(&archive));
     tick();
     TEST_ASSERT_EQUAL_UINT(0, starts);
@@ -198,6 +198,67 @@ static void test_maintenance_after_both_starts(void)
     replies(B, INVALID, -1, 0);
     TEST_ASSERT_EQUAL_UINT(B, watermark);
 }
+/** @brief 查询已入邮箱后无线启动仍能抢占，查询返回 BUSY，不触发取消水位。 */
+static void queue_start(void) { TEST_ASSERT_TRUE(send(NRF_PRESET_START, B)); }
+static void test_read_yields_to_wireless(void)
+{
+    archive_request_t query = {.op = ARCHIVE_NEXT};
+    queued_hook = queue_start;
+    TEST_ASSERT_TRUE(route_test_maintenance(&query));
+    TEST_ASSERT_EQUAL_STRING("BUSY", query.error);
+    replies(B, OK, -1, 0);
+    TEST_ASSERT_EQUAL_UINT(B, running);
+    TEST_ASSERT_EQUAL_UINT(0, watermark);
+    TEST_ASSERT_FALSE(route_test_maintenance(&query));
+}
+
+/** @brief 已排队或正在领取 KEY0 时 STATUS 快速退出，未看到轮号的间隙也不拦启动。 */
+static void poll_during_start(void)
+{
+    archive_request_t query = {.op = ARCHIVE_STATUS};
+    TEST_ASSERT_FALSE(route_test_maintenance(&query));
+}
+static void test_read_yields_to_key(void)
+{
+    route_test_key_start();
+    poll_during_start();
+    command_hook = poll_during_start;
+    tick();
+    TEST_ASSERT_EQUAL_UINT(A, running);
+    TEST_ASSERT_EQUAL_UINT(1, starts);
+}
+
+/** @brief 在只读介质访问区外排入的 START，查询完成后仍按原接收时刻/代数处理。 */
+static void test_start_during_read(void)
+{
+    archive_hook = queue_start;
+    archive_request_t query = {.op = ARCHIVE_EXPORT};
+    TEST_ASSERT_TRUE(route_test_maintenance(&query));
+    TEST_ASSERT_NULL(query.error);
+    tick();
+    replies(B, OK, -1, 0);
+    TEST_ASSERT_EQUAL_UINT(B, running);
+}
+
+/** @brief 慢读中到达的 START 达到原 TTL 后失效，完成 I/O 不刷新其接收时间。 */
+static void late_read(void)
+{
+    queue_start();
+    route_test_key_start();
+    now += 50u;
+}
+static void test_late_start_during_read(void)
+{
+    archive_hook = late_read;
+    archive_request_t query = {.op = ARCHIVE_INFO};
+    TEST_ASSERT_TRUE(route_test_maintenance(&query));
+    tick();
+    tick();
+    replies(B, INVALID, -1, 0);
+    TEST_ASSERT_EQUAL_UINT(B, watermark);
+    TEST_ASSERT_EQUAL_UINT(0, starts);
+}
+
 static void test_start_ttl_and_tick_wrap(void)
 {
     now = UINT32_MAX - 20u;
@@ -375,6 +436,10 @@ int main(void)
     RUN_TEST(test_queued_maintenance);
     RUN_TEST(test_executing_maintenance);
     RUN_TEST(test_maintenance_after_both_starts);
+    RUN_TEST(test_read_yields_to_wireless);
+    RUN_TEST(test_read_yields_to_key);
+    RUN_TEST(test_start_during_read);
+    RUN_TEST(test_late_start_during_read);
     RUN_TEST(test_start_ttl_and_tick_wrap);
     RUN_TEST(test_stop_active_while_b_queued);
     RUN_TEST(test_stop_queued_b_leaves_a_running);

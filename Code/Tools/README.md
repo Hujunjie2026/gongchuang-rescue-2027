@@ -4,7 +4,18 @@
 
 ### 停车后通过 COM3 归档
 
-在本目录运行 `python wired_run.py --port COM3 status` 查看待取轮。运行 `python wired_run.py --port COM3 export ./runs` 将原件和校验回执保存到电脑，支持中断后继续。核对轮号后运行 `python wired_run.py --port COM3 commit ./runs --run-id 0x实际轮号`。工具会重新读取本地正式文件并核对介质、长度和校验值；部分记录还需显式指定 `--allow-partial`。无卡运行只留下电脑当时成功收到的无线遥测。
+在本目录运行 `python wired_run.py --port COM3 watch ./runs`，保持窗口打开。工具等待连接，向主控提供电脑的 UTC 时钟，停车后自动补导已封存的各轮。拔线后再接可从本地断点续读。只想导出一次可用 `sync ./runs`。两种操作都保留车端原件。
+
+| 要做的事 | 在本目录运行 |
+|---|---|
+| 查车端各轮的记录时段、时长、字节数、封存情况 | `python wired_run.py list` |
+| 离线浏览电脑上已归档的轮次 | `python wired_run.py list --local ./runs` |
+| 只导出指定 TF 轮次（用实际轮号替换示例） | `python wired_run.py export ./runs --medium tf --run-id 0x1234` |
+| 显式删除上述轮次的车端原件 | `python wired_run.py commit ./runs --medium tf --run-id 0x1234` |
+
+例如轮号 `0x1234` 在卡上对应 `GCARCH1/00001234/`。车上用独立清单和分段文件记录。电脑导出后打开 `runs/tf-run-00001234/summary.json` 可查看中文摘要，同目录的 `.bin` 是样本原件，`.wired.json` 是校验回执。字节数为导出原件的精确长度。删除前工具重新读取该原件并校验大小、CRC32 和回执；部分记录另需显式指定 `--allow-partial`。
+
+绝对时刻按北京时间显示。第一次测试前，在同一次上电时连接一次归档工具校时。车端串口命令 `time source` 可检查时钟来源。若显示 `RTC source=LSE calibrated=1`，且备份电池供电正常，主电断开后可保持日历。旧固件已选 LSI 的板子，每次主控复位后应重新校时。缺少可靠日期时显示主控上电后的相对时刻；旧记录缺失的时间和掉电前未经封存的停止时刻均标为未知。无可用卡时，电脑仍可保存当时收到的无线遥测。
 
 ### 在电脑上逐样本复盘
 

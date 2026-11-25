@@ -4,6 +4,7 @@
  */
 #include "tf_volume_host.h"
 #include "tf_archive.h"
+#include "archive_clock.h"
 #include "sample_log.h"
 #include "unity.h"
 #include <inttypes.h>
@@ -11,6 +12,8 @@
 #include <string.h>
 
 enum { ROUND_MS = 660000u, BLOCK = RUN_STORE_BLOCK_SIZE, ID = 17u };
+/** @brief 长流回放验证读取字节；主机时钟保持未校时。 */
+archive_clock_snapshot_t archive_clock_snapshot(void) { return (archive_clock_snapshot_t){0}; }
 typedef struct {
     uint8_t block[BLOCK];
     unsigned pos;

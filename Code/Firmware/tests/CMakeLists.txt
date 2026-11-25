@@ -37,7 +37,7 @@ fw_add_test(test_tf_disk test_tf_disk.c ${FW_DIR}/bsp/tf_disk.c)
 fw_add_test(test_tf_archive test_tf_archive.c tf_volume_host.c ${FW_DIR}/app/tf_archive.c
     ${FW_DIR}/Middlewares/Third_Party/FatFs/src/ff.c)
 target_compile_definitions(test_tf_archive PRIVATE TF_SEGMENT_FRAMES=4)
-target_link_options(test_tf_archive PRIVATE "-Wl,--wrap=disk_status")
+target_link_options(test_tf_archive PRIVATE "-Wl,--wrap=disk_status" "-Wl,--wrap=disk_read")
 target_include_directories(test_tf_archive PRIVATE ${FW_DIR}/app ${FW_DIR}/bsp
     ${FW_DIR}/Middlewares/Third_Party/FatFs/src)
 fw_add_test(test_tf_recording_span test_tf_recording_span.c tf_volume_host.c
@@ -55,6 +55,9 @@ fw_add_test(test_dts_rear test_dts_rear.c ${FW_DIR}/devices/dts_rear.c)
 target_include_directories(test_dts_rear PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/dts_rear_hal ${FW_DIR}/bsp)
 
 fw_add_test(test_cli test_cli.c ${FW_DIR}/protocol/cli.c)
+fw_add_test(test_archive_clock test_archive_clock.c ${FW_DIR}/bsp/time_us.c ${FW_DIR}/protocol/cli.c)
+target_include_directories(test_archive_clock PRIVATE ${FW_DIR}/app ${FW_DIR}/bsp clock_host params_host
+    ${FW_DIR}/Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2)
 fw_add_test(test_line_asm test_line_asm.c ${FW_DIR}/protocol/line_asm.c)
 fw_add_test(test_motor_calc test_motor_calc.c ${FW_DIR}/devices/motor_calc.c)
 fw_add_test(test_motor_test_wheels test_motor_test_wheels.c ${FW_DIR}/devices/motor.c ${FW_DIR}/devices/motor_calc.c)
@@ -111,7 +114,14 @@ target_link_libraries(test_field5 PRIVATE m)
 target_sources(test_field5 PRIVATE ${FW_DIR}/control/route_feedback.c)
 target_compile_definitions(test_field5 PRIVATE T7_FIELD_RECORD="${FW_DIR}/../../Docs/tests/data/T7/run-6b05dd31.csv")
 fw_add_test(test_run_store test_run_store.c ${FW_DIR}/app/run_store.c)
-target_sources(test_run_store PRIVATE test_sample_log.c sample_log_host/card.c ${FW_DIR}/app/sample_log.c)
+target_sources(test_run_store PRIVATE test_sample_log.c sample_log_host/card.c ${FW_DIR}/app/sample_log.c
+    test_archive_cmd.c ${FW_DIR}/app/run_archive_cmd.c ${FW_DIR}/protocol/cli.c)
 target_compile_definitions(test_run_store PRIVATE SAMPLE_LOG_HOST_TEST RUN_STORE_LEGACY_FIXTURE)
 target_include_directories(test_run_store PRIVATE ${FW_DIR}/app ${FW_DIR}/bsp
     sample_log_host motor_hal params_host ${FW_DIR}/Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2)
+
+# 32 GB 十进制稀疏卷，链接生产 FatFs 和 SDIO 块驱动，HAL 边界观测实际 LBA。
+fw_add_test(test_tf_32gb_sparse test_tf_32gb_sparse.c ${FW_DIR}/bsp/tf_disk.c
+    ${FW_DIR}/Middlewares/Third_Party/FatFs/src/ff.c)
+target_include_directories(test_tf_32gb_sparse PRIVATE tf_disk_host ${FW_DIR}/bsp
+    ${FW_DIR}/Middlewares/Third_Party/FatFs/src)

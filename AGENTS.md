@@ -118,7 +118,7 @@ AI-Tool: <Claude Code | Codex | Cursor | Copilot | ...>
 - GT-24（nRF24L01P+PA+LNA）供电 3.0–3.6V，超过 3.6V 永久损坏；它的引脚编号与板载 J8 插座**不同**，只能按丝印信号名逐根接线。
 - 电脑端打开 COM 口（CH340）前先把 DTR/RTS 设为无效（pyserial：`dtr=False, rts=False` 后再 `open()`），否则会触发主控复位/进入 Bootloader。
 - 整车上电时，USB 线只用断 VBUS 的线；ST-Link 只接 SWDIO/SWCLK/GND/NRST，不接其 3.3V 输出。
-- 开发和比赛使用同一启动/停止接口。KEY0 或无线 START 启动固件内置任务，KEY1 或无线 STOP 停止。无线不接收点动、转向、路线、调参、日志读取或删除。车端主动发送遥测，一轮日志通过 COM3 落盘、校验后清除。正式比赛的现场操作遵循赛题；当前运行文件第 14 页要求全自主并禁止遥控，按车上 KEY0 启动，运行中不操作电脑。[接口决策](Docs/adr/0009-run-controls-and-recording.md)
+- 开发和比赛使用同一启动/停止接口。KEY0 或无线 START 启动固件内置任务，KEY1 或无线 STOP 停止。无线不接收点动、转向、路线、调参、日志读取或删除。车端主动发送遥测。TF 卡按轮保留，电脑通过 COM3 自动导出并校验；只有操作者明确指定轮号才删除车端原件。正式比赛的现场操作遵循赛题；当前运行文件第 14 页要求全自主并禁止遥控，按车上 KEY0 启动，运行中不操作电脑。[启停接口](Docs/adr/0009-run-controls-and-recording.md) · [多轮归档](Docs/adr/0010-run-archives.md)
 
 ## 查阅指引
 

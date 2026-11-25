@@ -3,11 +3,14 @@
 #include "sdio.h"
 #include "unity.h"
 #include "tf_archive.h"
+#include "archive_clock.h"
 #include "sample_log.h"
 #include <stdbool.h>
 #include <string.h>
 
 SD_HandleTypeDef hsd;
+/** @brief 本目标只测介质，不校时。 */
+archive_clock_snapshot_t archive_clock_snapshot(void) { return (archive_clock_snapshot_t){0}; }
 static bool present, protected_card, suppress_irq;
 static uint32_t tick, aborts;
 static DMA_HandleTypeDef rx, tx;

@@ -25,6 +25,10 @@ void setUp(void)
         record[i] = (uint8_t)i;
     host_seed_old_firmware = true;
     sample_host_reset_card();
+#ifdef SAMPLE_LOG_HOST_TEST
+    // 本例重置了卡及模拟调度器；即使上一例断言打断写任务，也归还其介质所有权。
+    run_store_tf_closed();
+#endif
     chip_present = true;
     reject_read = cut_after = false;
     mutations = erases = cut_at = 0;
@@ -301,6 +305,7 @@ static void test_capacity_and_no_runtime_erase(void)
 
 #ifdef SAMPLE_LOG_HOST_TEST
 void run_sample_log_tests(void);
+void run_archive_cmd_tests(void);
 /** @brief 核查无卡轮/TF轮未偷偷改写 NOR 字节或元数据。 */
 unsigned sample_host_nor_mutations(void) { return mutations; }
 #endif
@@ -318,6 +323,7 @@ int main(void)
     RUN_TEST(test_capacity_and_no_runtime_erase);
 #ifdef SAMPLE_LOG_HOST_TEST
     run_sample_log_tests();
+    run_archive_cmd_tests();
 #endif
     return UNITY_END();
 }

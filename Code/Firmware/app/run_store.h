@@ -31,6 +31,22 @@ typedef struct {
     uint8_t medium;        /* RUN_MEDIA_*，删除凭据明确绑定介质。 */
 } run_store_info_t;
 
+/** 档案详情：time_flags 位0..3分别表示四个时间有效，UTC 为 Unix 微秒。 */
+typedef struct {
+    run_store_info_t info;
+    uint64_t start_us, end_us, start_utc_us, end_utc_us;
+    uint8_t time_flags;
+} run_store_desc_t;
+
+enum { RUN_LIST_ERROR = -1, RUN_LIST_END = 0, RUN_LIST_ITEM = 1, RUN_LIST_SKIP = 2 };
+/** @brief 枚举下一项；cursor=0 起步。ITEM/SKIP 均须回传 next_cursor 继续；
+ * SKIP 仅报告坏项轮号，不提供可读档案详情。ERROR 时不能推进游标。 */
+int run_store_next(uint32_t cursor, uint32_t *next_cursor, run_store_desc_t *out);
+/** @brief 查询指定轮的封存元数据；medium=0 自动匹配。返回 1 命中、0 未找到、-1 同号歧义。 */
+int run_store_describe(uint8_t medium, uint32_t id, run_store_desc_t *out);
+/** @brief 从指定介质指定 READY 轮读 n(0..255) 字节；停车服务任务串行调用。 */
+bool run_store_read_from(uint8_t medium, uint32_t id, uint64_t offset, uint8_t *out, uint8_t n);
+
 /** @brief 上电、任务启动后调用；恢复待取轮或继续已确认的物理删除。未知分区返回 false。 */
 bool run_store_init(void);
 /** @brief 空闲时重新发现 TF 档案，保留旧 NOR 的优先归档次序。 */
@@ -41,8 +57,6 @@ void run_store_tf_closed(void);
 uint32_t run_store_watermark(void);
 /** @brief 同步记住已受理或已取消的轮号（uint32，0 只恢复水位）。任务或任务临界区调用，无介质 I/O、无等待。 */
 void run_store_note_id(uint32_t id);
-/** @brief 当前所选 TF 上是否已有未确认归档（即使旧 NOR 暂时优先展示）。 */
-bool run_store_tf_pending(void);
 /** @brief 已在本轮静止阶段选定的 TF 开轮；绝不回落到 NOR。 */
 bool run_store_begin_samples(uint32_t id);
 #ifdef RUN_STORE_LEGACY_FIXTURE

@@ -23,6 +23,7 @@ static uint32_t sealed, written;
 static uint8_t used;
 static bool accepting, stop_requested, open_file, close_requested, writer_done, write_failed;
 static uint8_t cut_flags, finish_flags;
+static uint64_t end_mono_us; /* 本轮所有生产入口关闭时锁存，写者排队时间不计入。 */
 static volatile uint8_t media_state;
 uint8_t sample_log_media_state(void)
 {
@@ -55,6 +56,17 @@ static void seal(void)
     }
 }
 
+/** @brief 锁存首个完全停止接收的时刻；调用者已关中断，可来自 TIM6。不访问 RTC 或 RTOS。 */
+static void request_close(void)
+{
+    accepting = false;
+    if (!close_requested)
+    {
+        end_mono_us = time_us64();
+        close_requested = true;
+    }
+}
+
 bool sample_log_capture(sample_type_t type, uint32_t t_us, const void *data, uint8_t n)
 {
     static const uint8_t lengths[] = {0, 11, 12, 128, 23, 23, 2, 8, 8, 64, 2};
@@ -68,10 +80,9 @@ bool sample_log_capture(sample_type_t type, uint32_t t_us, const void *data, uin
         if (sealed - written >= SAMPLE_LOG_QUEUE_BLOCKS)
         {
             // 首次拒收后保持连续前缀。路线继续执行，截断原因交写任务持久化。
-            accepting = false;
+            request_close();
             cut_flags |= RUN_END_BACKPRESSURE;
             media_state = SAMPLE_MEDIA_BACKPRESSURE;
-            close_requested = true;
         }
         else
         {
@@ -109,7 +120,8 @@ static bool drain_one(void)
         // 满卡与写错后只对已持久前缀封存；文件层负责清理本次未完整提交的尾块。
         if (cut_flags)
             (void)tf_archive_mark_cut(cut_flags);
-        bool ok = tf_archive_finish(flags);
+        // close_requested 发布后端点只读，下一轮须等 writer_done 才能开始。
+        bool ok = tf_archive_finish_at(flags, end_mono_us);
         mask = lock();
         if (!ok && media_state != SAMPLE_MEDIA_FULL)
             media_state = SAMPLE_MEDIA_IO;
@@ -135,8 +147,8 @@ static bool drain_one(void)
         ++written;
     else
     {
-        accepting = false;
-        write_failed = close_requested = true;
+        request_close();
+        write_failed = true;
         cut_flags |= failure & RUN_END_FULL ? RUN_END_FULL : RUN_END_IO;
         media_state = (cut_flags & RUN_END_FULL) ? SAMPLE_MEDIA_FULL :
                       status == SAMPLE_MEDIA_READ_ONLY ? SAMPLE_MEDIA_READ_ONLY : SAMPLE_MEDIA_IO;
@@ -174,7 +186,7 @@ bool sample_log_begin(uint32_t id)
         .stack_mem = writer_stack, .stack_size = sizeof writer_stack,
         .cb_mem = &writer_cb, .cb_size = sizeof writer_cb,
     };
-    // 无卡/已满无需写任务；有卡时先取得写资源，再尝试创建全轮档案。
+    // 无卡/已满无需写任务；卡可写时按轮号新建，历史封存轮由 TF 独立保留。
     uint8_t probe = tf_archive_media_state();
     open_file = false;
     if (probe == SAMPLE_MEDIA_ABSENT || probe == SAMPLE_MEDIA_FULL)
@@ -225,12 +237,12 @@ bool sample_log_finish(bool partial)
     if (!open_file)
         return true;
     uint32_t mask = lock();
-    accepting = false;
     if (!close_requested)
     {
+        // STOP 允许最后一份路线快照；在所有样本入口都关闭时记时，端点包含该快照。
+        request_close();
         seal();
         finish_flags = (partial ? RUN_END_EARLY : 0u) | (stop_requested ? RUN_END_STOP : 0u);
-        close_requested = true;
     }
     __set_PRIMASK(mask);
     osThreadFlagsSet(writer, WAKE);

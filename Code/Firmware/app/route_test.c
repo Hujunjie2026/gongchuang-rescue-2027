@@ -36,6 +36,14 @@ static bool key_stop_held = true; /**< 上电先等 KEY1 稳定松开。 */
 static uint32_t active_id; /**< 路线任务发布的活动轮号，独立于排队 START 的轮号。 */
 /* CLI 持有缓冲直到归档操作完成；非空同时表示等待服务或 I/O 执行中。 */
 static archive_request_t *maintenance;
+static bool control_claimed; /* 含 KEY0 已领取、启动轮号尚未分配的窗口。 */
+
+/** @brief 仅在任务临界区读取；只读归档只借用没有控制事务的空闲节拍。 */
+static bool controls_pending(void)
+{
+    return control_claimed || active_id || key_op || motor_route_owned() ||
+           wireless_start.state == SLOT_QUEUED || wireless_stop.state == SLOT_QUEUED;
+}
 
 /** @brief 读取固定 22 B 启停消息的 u32 小端轮号。0 为通配，只读，可重入。 */
 static uint32_t request_id(const uint8_t request[REQUEST_BYTES])
@@ -56,7 +64,7 @@ static void cancel_wireless_start(void)
 /** @brief 在任务临界区判断维护、实体键或正在处理的无线停车是否禁止新 START。 */
 static bool start_inhibited(void)
 {
-    return maintenance || key_stop_held || key_op == NRF_PRESET_STOP ||
+    return (maintenance && maintenance->op == ARCHIVE_COMMIT) || key_stop_held || key_op == NRF_PRESET_STOP ||
            wireless_stop.state == SLOT_QUEUED || wireless_stop.state == SLOT_CLAIMED;
 }
 
@@ -90,14 +98,15 @@ void route_test_key_start(void)
 bool route_test_maintenance(archive_request_t *request)
 {
     taskENTER_CRITICAL();
-    bool available = maintenance == NULL;
+    bool destructive = request->op == ARCHIVE_COMMIT;
+    bool available = !maintenance && (destructive || !controls_pending());
     if (available)
     {
         maintenance = request;
         // 先前排队的请求也不能跨过此次维护；单一 worker 已领取的动作先于维护执行。
-        if (key_op == NRF_PRESET_START)
+        if (destructive && key_op == NRF_PRESET_START)
             key_op = 0;
-        if (wireless_start.state == SLOT_QUEUED)
+        if (destructive && wireless_start.state == SLOT_QUEUED)
             cancel_wireless_start();
     }
     taskEXIT_CRITICAL();
@@ -121,6 +130,13 @@ static void service_maintenance(void)
 {
     taskENTER_CRITICAL();
     archive_request_t *request = maintenance;
+    if (request && request->op != ARCHIVE_COMMIT && controls_pending())
+    {
+        // 查询排队后到达的启动优先；把 BUSY 交还 CLI，下一拍先处理控制。
+        request->error = "BUSY";
+        maintenance = NULL;
+        request = NULL;
+    }
     taskEXIT_CRITICAL();
     if (request != NULL)
     {
@@ -274,6 +290,7 @@ static void service_controls(void)
         memcpy(request, slot->bytes, REQUEST_BYTES);
         slot->state = SLOT_CLAIMED;
     }
+    control_claimed = request[0] != 0;
     taskEXIT_CRITICAL();
     if (!request[0])
         return;
@@ -281,6 +298,7 @@ static void service_controls(void)
     // 单一任务执行预检及 Flash I/O。停车可在区外抢占，并使旧代数无法认领驱动。
     route_runner_command(request, reply, generation);
     taskENTER_CRITICAL();
+    control_claimed = false;
     active_id = route_runner_active() ? route_runner_status().run_id : 0;
     if (!slot && request[0] == NRF_PRESET_START && active_id &&
         wireless_stop.state == SLOT_QUEUED && request_id(wireless_stop.bytes) == active_id)

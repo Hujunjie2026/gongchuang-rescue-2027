@@ -161,7 +161,7 @@ static uint8_t stage(uint32_t requested, uint32_t idx, const uint8_t *data)
     if (!requested || idx >= PLAN_LIMIT)
         return INVALID;
     bool idle = state == EMPTY || state == READY || state == FAULT;
-    if ((!idle && state != STAGED) || run_store_tf_pending())
+    if (!idle && state != STAGED)
         return BUSY;
     if (state == STAGED && field_plan)
         return BUSY;
@@ -198,15 +198,14 @@ static uint8_t stage_field(uint32_t requested, uint32_t version, const uint8_t *
     if (!idle && !(state == STAGED && field_plan && id == requested))
         return BUSY;
     uint8_t media = sample_log_media_state();
-    if (run_store_tf_pending() || (media != SAMPLE_MEDIA_READY && media != SAMPLE_MEDIA_ABSENT &&
-                                   media != SAMPLE_MEDIA_FULL))
+    if (media != SAMPLE_MEDIA_READY && media != SAMPLE_MEDIA_ABSENT && media != SAMPLE_MEDIA_FULL)
     {
         // 有卡却不能完整开档，尚未领取驱动。下次 START 重新探卡，可在归档后解除。
         reason = WHY_LOG;
         status_id = requested;
         had_output = false;
         state = FAULT;
-        return run_store_tf_pending() ? BUSY : IO_ERROR;
+        return IO_ERROR;
     }
     id = requested;
     count = FIELD5_STEPS;
@@ -424,7 +423,7 @@ void route_runner_command(const uint8_t req[22], uint8_t reply[22], uint32_t gen
             reply[6] = WRONG_RUN;
             return;
         }
-        // 仅装载固件表，参数和 CRC 均在车内产生。占用的记录槽由 stage_field 拒绝。
+        // 仅装载固件表，参数和 CRC 均在车内产生。历史 READY 档案独立保留。
         reply[6] = stage_field(requested, FIELD5_VERSION, reserved, result);
         if (reply[6] != OK)
             return;

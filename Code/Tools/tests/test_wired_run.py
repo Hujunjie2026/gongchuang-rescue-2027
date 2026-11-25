@@ -22,6 +22,7 @@ import wired_run as wired
 # USART1 和 RTOS 邮箱改为同步调用。介质掉电后仍是同一片模拟 NOR。
 HOST = r"""
 #include "run_archive_cmd.h"
+#include "archive_clock.h"
 #include "route_test.h"
 #include "match_lock.h"
 #include "log.h"
@@ -32,6 +33,17 @@ HOST = r"""
 #include <stdarg.h>
 static char response[LOG_LINE_MAX];
 static bool active;
+/* 此夹具替换 RTC 硬件，刻意从非整秒开始；线协议、封轮存储和 CRC 均用真实实现。 */
+static uint64_t mono;
+archive_clock_snapshot_t archive_clock_snapshot(void) {
+    mono += 1750500;
+    return (archive_clock_snapshot_t){mono, UINT64_C(1800000000000000) + mono, true};
+}
+cli_result_t archive_clock_cmd(int argc, char *argv[]) {
+    if (argc != 5) return CLI_ERR_HANDLER;
+    log_printf("ARC %s CLOCK %s %s\r\n", argv[2], argv[3], argv[4]);
+    return CLI_OK;
+}
 void sample_host_reset_card(void) { tf_volume_reset(); }
 void sample_log_idle_media(uint8_t state) { (void)state; }
 /* 仅用于构造 >4 GiB 的稀疏逻辑测试向量，仍经真实 FatFs 访问内存盘。 */
@@ -41,6 +53,23 @@ bool host_file(const char *path, const char *data, unsigned size) {
     if (f_open(&f, path, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
         return false;
     bool ok = f_write(&f, data, size, &count) == FR_OK && count == size;
+    return f_close(&f) == FR_OK && ok;
+}
+/* 破坏轮清单两个元数据扇区的 CRC，卷目录和其他轮的数据维持可读。 */
+bool damage_manifest(const char *path) {
+    FIL f;
+    if (f_open(&f, path, FA_READ | FA_WRITE) != FR_OK) return false;
+    bool ok = true;
+    for (unsigned index = 0; ok && index < 2; ++index) {
+        FSIZE_t offset = 512 * index + 100;
+        UINT count;
+        unsigned char value;
+        ok = f_lseek(&f, offset) == FR_OK && f_read(&f, &value, 1, &count) == FR_OK && count == 1;
+        if (ok) {
+            value ^= 1;
+            ok = f_lseek(&f, offset) == FR_OK && f_write(&f, &value, 1, &count) == FR_OK && count == 1;
+        }
+    }
     return f_close(&f) == FR_OK && ok;
 }
 void host_active(int value) { active = value; }
@@ -327,7 +356,7 @@ def test_same_tuple_on_two_media(cable: Cable, tmp_path: Path) -> None:
     nor = wired.export(link, tmp_path)
     proof = wired.content_check(io.BytesIO(raw), len(raw))
     with pytest.raises(wired.ArchiveError, match="VERIFY"):
-        link.request("COMMIT", 7, len(raw), zlib.crc32(raw), 2, proof)
+        link.request("COMMIT", 7, len(raw), zlib.crc32(raw), 2, proof ^ 1)
     wired.commit(link, tmp_path, 7)
     assert link.status().medium == 2
     wired.commit(link, tmp_path, 7)
@@ -337,6 +366,27 @@ def test_same_tuple_on_two_media(cable: Cable, tmp_path: Path) -> None:
         wired.commit(link, tmp_path, 7)
     wired.commit(link, tmp_path, 7, source="tf")
     assert link.status().state == wired.EMPTY
+
+
+def test_two_tf_archives_and_selective_delete(cable: Cable, tmp_path: Path) -> None:
+    """先后开两轮，重挂后分别查起止及大小，通过真实串口协议导出旧轮再删除。"""
+    link = wired.Link(cable)
+    for run_id in (31, 32):
+        raw = block([route_event(True), (7, bytes([run_id]) * 8)])
+        seed(cable, raw, run_id=run_id, samples=True)
+    assert cable.lib.run_store_init()
+    rows = {status.id: (status, times) for status, times in link.runs()}
+    assert set(rows) == {31, 32}
+    older, times = rows[31]
+    assert older.size == 248 and times["duration_ms"] == 1750
+    assert times["start_unix_ms"] < times["stop_unix_ms"]
+    assert link.info(31, 2) == rows[31]
+    dest = wired.export(link, tmp_path / "tf-run-0000001f", 31)
+    assert dest.read_bytes() == block([route_event(True), (7, bytes([31]) * 8)])
+    assert all(cmd[1] != "COMMIT" for cmd in cable.commands)
+    wired.commit(link, tmp_path, 31, source="tf")
+    assert [info.id for info, _ in link.runs()] == [32]
+    assert link.info(32) == rows[32]
 
 
 def test_default_com3_closed_control_lines(cable: Cable, monkeypatch: pytest.MonkeyPatch,
@@ -371,6 +421,49 @@ def test_status_flags_on_old_and_new_replies(monkeypatch: pytest.MonkeyPatch, ca
     fields[-1] = "104"
     with pytest.raises(wired.ArchiveError):
         link.status()
+
+
+def test_clock_set_between_start_and_stop() -> None:
+    """开轮时只有相对时标，封轮前接入 PC；用同一启动周期的 3.5 s 间隔还原开始 UTC。"""
+    fields = ["00000019", "02", "00000000000000f8", "00000000", "00", "0b",
+              *(f"{us:016x}" for us in (500, 3500500, 0, 1800000000000000))]
+    _, times = wired.Link._description(fields)
+    assert times["start_unix_ms"] == 1799999996500
+    assert times["duration_ms"] == 3500
+    fields[5] = "01"
+    _, unknown = wired.Link._description(fields)
+    assert unknown["start_unix_ms"] is None and unknown["duration_ms"] is None
+
+
+def test_skip_one_bad_manifest_and_continue_to_next(cable: Cable, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SKIP 独立携带游标及故障轮号；仍列出下一轮，下一次扫描重新判定。"""
+    link = wired.Link(cable)
+    fields = ["00000002", "02", "00000000000000f8", "00000000", "00", "00", *(["0" * 16] * 4)]
+    replies = iter([["SKIP", "00000004", "00000001"], ["00000005", *fields], [], []])
+    cursors: list[int] = []
+    def next_reply(op: str, cursor: int) -> list[str]:
+        assert op == "NEXT"
+        cursors.append(cursor)
+        return next(replies)
+    monkeypatch.setattr(link, "request", next_reply)
+    assert [status.id for status, _ in link.runs()] == [2]
+    assert link.skipped_ids == [1] and cursors == [0, 4, 5]
+    assert list(link.runs()) == [] and not link.skipped_ids
+
+
+def test_damaged_manifest_on_real_wire(cable: Cable, tmp_path: Path) -> None:
+    """在真实 FAT32 目录中损坏首轮的双槽清单，sync 必须报告并导出两份健康原件。"""
+    from wired_catalog import sync_runs
+    raw = block([route_event(True), (7, bytes(8))])
+    for run_id in (1, 2, 3):
+        seed(cable, raw, run_id, samples=True)
+    assert cable.lib.damage_manifest(b"0:/GCARCH1/00000001/RUN.MF")
+    link = wired.Link(cable)
+    assert not sync_runs(link, tmp_path, {})
+    assert link.skipped_ids == [1]
+    assert sorted(p.read_bytes() for p in tmp_path.glob("*/*.bin")) == [raw, raw]
+    assert {p.parent.name for p in tmp_path.glob("*/summary.json")} == {"tf-run-00000002", "tf-run-00000003"}
+    assert all(cmd[1] != "COMMIT" for cmd in cable.commands)
 
 
 def test_large_tf_offset_on_real_cli(cable: Cable) -> None:

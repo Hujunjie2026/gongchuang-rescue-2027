@@ -10,6 +10,7 @@
 #include "sample_log.h"
 #ifdef STM32F407xx
 #include "stm32f4xx.h"
+#include "archive_clock.h"
 #endif
 #include "w25q16.h"
 #include <string.h>
@@ -38,6 +39,7 @@ _Static_assert(STORE_END <= W25Q16_SIZE - 2u * W25Q16_SECTOR, "parameter sectors
 typedef struct { uint32_t tag, id, size, crc, extra; } meta_t;
 static run_store_info_t info = {.state = RUN_STORE_FAULT};
 static run_store_info_t card;
+static uint32_t card_watermark; /* 停车刷新，写任务持有卡时也可无 I/O 读取。 */
 static bool tf_busy, tf_available;
 static volatile uint32_t ram_watermark;
 #ifdef STM32F407xx
@@ -431,6 +433,7 @@ void run_store_tf_closed(void)
 {
     card = tf_archive_info();
     card.medium = RUN_MEDIA_TF;
+    card_watermark = tf_available ? tf_archive_watermark() : 0;
     tf_busy = false;
 }
 
@@ -447,6 +450,10 @@ bool run_store_refresh(void)
 
 bool run_store_init(void)
 {
+#ifdef STM32F407xx
+    // 全新备份域先让时钟模块选源；已记录的停车凭据和时钟源由该模块保留。
+    archive_clock_prepare();
+#endif
     run_store_note_id(0u); // 合并软复位保留的凭据；轮号 0 不占用新轮号。
     bool legacy_ok = legacy_init();
     (void)run_store_refresh();
@@ -455,7 +462,7 @@ bool run_store_init(void)
 
 uint32_t run_store_watermark(void)
 {
-    uint32_t disk = info.id > card.id ? info.id : card.id;
+    uint32_t disk = info.id > card_watermark ? info.id : card_watermark;
     return disk > ram_watermark ? disk : ram_watermark;
 }
 
@@ -506,17 +513,15 @@ void run_store_note_id(uint32_t id)
 #endif
 }
 
-bool run_store_tf_pending(void)
-{
-    return card.state == RUN_STORE_READY;
-}
-
 bool run_store_begin_samples(uint32_t id)
 {
     // 开轮时只探一次卡；无卡轮全程保持无卡，后续插卡仅供下一轮使用。
-    if (!tf_available || !id || id <= card.id || id <= info.id || !tf_archive_begin(id))
+    if (!tf_available || tf_busy || !id || id <= card_watermark || id <= info.id || !tf_archive_begin(id))
         return false;
-    card = (run_store_info_t){.state = RUN_STORE_WRITING, .id = id, .medium = RUN_MEDIA_TF};
+    // 写者持卡期间仍发布此前的可提取档案；写入状态由 sample_log 独立广播。
+    if (card.state != RUN_STORE_READY)
+        card = (run_store_info_t){.state = RUN_STORE_WRITING, .id = id, .medium = RUN_MEDIA_TF};
+    card_watermark = id;
     tf_busy = true;
     return true;
 }
@@ -538,14 +543,71 @@ run_store_info_t run_store_info(void)
     return result;
 }
 
+/** @brief 历史 NOR 没有四个时间字段，按协议置无效并保留封存原因。 */
+static run_store_desc_t legacy_desc(void)
+{
+    run_store_desc_t desc = {.info = info};
+    desc.info.medium = RUN_MEDIA_NOR;
+    return desc;
+}
+
+int run_store_next(uint32_t cursor, uint32_t *next_cursor, run_store_desc_t *out)
+{
+    if (tf_busy || !next_cursor || !out)
+        return -1;
+    // 只占一个游标用于从 NOR 切换至 TF；其余游标由卡目录维护。
+    if (cursor == 0 && info.state == RUN_STORE_READY)
+    {
+        *out = legacy_desc();
+        *next_cursor = UINT32_MAX;
+        return 1;
+    }
+    if (!tf_available)
+    {
+        // 从未开始 TF 遍历时，无卡是正常结尾；已发出 TF 游标后换卡/失联必须报告错误。
+        bool starting_tf = cursor == 0 || cursor == UINT32_MAX;
+        return starting_tf && tf_archive_media_state() == SAMPLE_MEDIA_ABSENT ? RUN_LIST_END : RUN_LIST_ERROR;
+    }
+    int result = tf_archive_next(cursor == UINT32_MAX ? 0 : cursor, next_cursor, out);
+    if (result == RUN_LIST_ITEM || result == RUN_LIST_SKIP)
+        out->info.medium = RUN_MEDIA_TF;
+    return result;
+}
+
+int run_store_describe(uint8_t medium, uint32_t id, run_store_desc_t *out)
+{
+    if (tf_busy || !id || !out)
+        return 0;
+    bool legacy = medium != RUN_MEDIA_TF && info.state == RUN_STORE_READY && id == info.id;
+    if ((medium == RUN_MEDIA_NONE || medium == RUN_MEDIA_TF) && tf_available &&
+        tf_archive_describe(id, out))
+    {
+        out->info.medium = RUN_MEDIA_TF;
+        return legacy ? -1 : 1;
+    }
+    if (legacy && (medium == RUN_MEDIA_NONE || medium == RUN_MEDIA_NOR))
+    {
+        *out = legacy_desc();
+        return 1;
+    }
+    return 0;
+}
+
+bool run_store_read_from(uint8_t medium, uint32_t id, uint64_t offset, uint8_t *out, uint8_t n)
+{
+    if (tf_busy || !id || (n && !out))
+        return false;
+    if (medium == RUN_MEDIA_NOR)
+        return offset <= UINT32_MAX && legacy_read(id, (uint32_t)offset, out, n);
+    return medium == RUN_MEDIA_TF && tf_available && tf_archive_read(id, offset, out, n);
+}
+
 bool run_store_read(uint32_t id, uint64_t offset, uint8_t *out, uint8_t n)
 {
     run_store_info_t selected = run_store_info();
     if (selected.state != RUN_STORE_READY || id != selected.id)
         return false;
-    if (selected.medium == RUN_MEDIA_NOR)
-        return offset <= UINT32_MAX && legacy_read(id, (uint32_t)offset, out, n);
-    return !tf_busy && tf_archive_read(id, offset, out, n);
+    return run_store_read_from(selected.medium, id, offset, out, n);
 }
 
 bool run_store_delete_from(uint8_t medium, uint32_t id, uint64_t size, uint32_t crc)

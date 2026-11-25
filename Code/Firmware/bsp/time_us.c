@@ -7,8 +7,6 @@
  */
 #include "time_us.h"
 
-#include "FreeRTOS.h"
-#include "task.h"
 #include "tim.h"
 
 /** time_us64() 上次读到的 32 位计数值，用来判断有没有回绕 */
@@ -33,7 +31,9 @@ uint64_t time_us64(void)
     uint64_t t_us;
 
     // 临界区：读计数器、比较、更新高位这三步必须一气呵成，否则两个任务同时调用会重复进位
-    taskENTER_CRITICAL();
+    // 保存原 PRIMASK：TIM6 与任务共享回绕计数，已屏蔽的调用者不能在返回时被提前开中断。
+    uint32_t previous_mask = __get_PRIMASK();
+    __disable_irq();
     uint32_t low_us = time_us();
     // 这次读数比上次小，说明计数器从 0xFFFFFFFF 回绕到了 0，高位进 1
     if (low_us < last_low_us)
@@ -42,7 +42,7 @@ uint64_t time_us64(void)
     }
     last_low_us = low_us;
     t_us = ((uint64_t)high_word << 32) | low_us;
-    taskEXIT_CRITICAL();
+    __set_PRIMASK(previous_mask);
 
     return t_us;
 }

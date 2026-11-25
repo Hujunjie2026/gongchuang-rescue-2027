@@ -46,6 +46,7 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 set(FW_USER_SOURCES
     app/app.c
     app/cli_task.c
+    app/archive_clock.c
     app/run_archive_cmd.c
     app/tf_archive.c
     app/dts_task.c

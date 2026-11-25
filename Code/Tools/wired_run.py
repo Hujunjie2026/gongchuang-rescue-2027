@@ -1,4 +1,4 @@
-"""COM3 单轮日志维护。status / export DIR 只读；commit DIR --run-id ID 复验后确认。
+"""COM3 多轮日志归档。自动补导，按介质及轮号复验后显式删除。
 
 传输层不解释样本。原件 .bin 和 .wired.json 回执均落盘后，才可显式提交。
 旧版及未知布局按原始字节保留。SLG1 块另核对事件边界并在回执中记录类别计数。
@@ -14,9 +14,9 @@ import os
 from pathlib import Path
 import re
 import secrets
-import sys
 import tempfile
 import time
+from collections.abc import Iterator
 from typing import BinaryIO
 
 import serial
@@ -36,6 +36,14 @@ ERASE_WAIT_S = 360.0  # W25Q16 至多 510 个扇区，每区驱动超时 500 ms�
 
 class ArchiveError(ValueError):
     """命令、车端状态或本地原件校验失败。"""
+
+
+class CommandError(ArchiveError):
+    """有线命令返回的带标签错误，区分旧固件、运行中、找不到轮次与介质故障。"""
+
+    def __init__(self, op: str, reason: str) -> None:
+        self.reason = reason
+        super().__init__(f"{op} 请求失败：ERR {reason}")
 
 
 @dataclass(frozen=True)
@@ -74,10 +82,11 @@ class Link:
         """借用已禁用 DTR/RTS 的串口，读超时由 serial_term.open_port 设置。"""
         self.port = port
         self.tf_state: int | None = None
+        self.skipped_ids: list[int] = []
 
     def request(self, op: str, *args: int) -> list[str]:
         """发一次命令并等候对应回复；普通查询短重试，COMMIT 超时交给调用者恢复。"""
-        for _ in range(1 if op == "COMMIT" else 3):
+        for _ in range(1 if op in ("COMMIT", "CLOCK") else 3):
             tag = secrets.token_hex(4)
             values = [f"{v:08x}" for v in args]
             if len(args) >= 4 and op in ("COMMIT", "EXPORT"):
@@ -102,10 +111,24 @@ class Link:
                 if reply[:2] != [b"ARC", tag.encode("ascii")]:
                     continue
                 values = [field.decode("ascii") for field in reply[2:]]
+                if op == "NEXT" and values == ["END"]:
+                    return []
+                if op == "NEXT" and len(values) == 3 and values[0] == "SKIP":
+                    return values
+                if len(values) == 2 and values[0] == "ERR":
+                    raise CommandError(op, values[1])
                 if values[:1] != [op]:
                     raise ArchiveError(f"{op} 请求失败：{' '.join(values)}")
                 return values[1:]
         raise TimeoutError(f"{op} 等待超时，可重连后重试同一轮")
+
+    def sync_clock(self) -> None:
+        """把当前 PC UTC 微秒关联到主控时标；超时后重新取电脑时间，避免重发过期时刻。"""
+        epoch_us = time.time_ns() // 1000
+        high, low = divmod(epoch_us, 1 << 32)
+        reply = self.request("CLOCK", high, low)
+        if len(reply) != 2 or (word(reply[0]), word(reply[1])) != (high, low):
+            raise ArchiveError("主控校时回执与本次时刻不符")
 
     def status(self) -> Status:
         """取得车端快照，不修改介质。"""
@@ -128,6 +151,77 @@ class Link:
         if (word(actual), extent(position)) != (run_id, offset) or len(data) != 2 * size:
             raise ArchiveError("EXPORT 回复的轮号、偏移或长度不符")
         return bytes.fromhex(data)
+
+    @staticmethod
+    def _description(fields: list[str]) -> tuple[Status, dict[str, int | None]]:
+        """解析 NEXT/INFO 的同一份不可变详情；车端时间为微秒，目录显示毫秒。"""
+        if len(fields) != 10:
+            raise ArchiveError("归档详情字段数错误")
+        ident, medium, size, crc, flags, mask, *clocks = fields
+        if (not all(re.fullmatch(r"[0-9a-fA-F]{2}", s) for s in (medium, flags, mask))
+                or any(len(s) != 16 for s in [size, *clocks])):
+            raise ArchiveError("归档详情字段宽度错误")
+        source, end, bits = (int(s, 16) for s in (medium, flags, mask))
+        run_id = word(ident)
+        if not run_id or source not in (1, 2) or bits & ~15:
+            raise ArchiveError("归档详情身份或时标无效")
+        decoded = [extent(s) for s in clocks]
+        values = [v if bits & (1 << i) else None for i, v in enumerate(decoded)]
+        begin, stop = values[:2]
+        if begin is not None and stop is not None and stop < begin:
+            raise ArchiveError("同轮单调时标倒退")
+        # 本轮开始后才接上 COM3 时，两个单调端点同属一次上电，可从已校准终点回推起点。
+        if (begin is not None and stop is not None and values[2] is None and
+                values[3] is not None and values[3] >= stop - begin):
+            values[2] = values[3] - (stop - begin)
+        names = ("start_uptime_ms", "stop_uptime_ms", "start_unix_ms", "stop_unix_ms")
+        times = {k: None if v is None else v // 1000 for k, v in zip(names, values)}
+        times["duration_ms"] = None if begin is None or stop is None else (stop - begin) // 1000
+        return Status(READY, run_id, extent(size), word(crc), bool(end), end, source), times
+
+    def runs(self) -> Iterator[tuple[Status, dict[str, int | None]]]:
+        """从头枚举本次连接可见的已封轮次；旧版仅支持 STATUS 时保留原有单槽记录。"""
+        cursor = 0
+        seen = {cursor}
+        self.skipped_ids.clear()
+        while True:
+            try:
+                fields = self.request("NEXT", cursor)
+            except CommandError as exc:
+                if cursor or exc.reason != "ARGS":
+                    raise
+                info = self.status()
+                if info.state == READY:
+                    yield info, {}
+                return
+            if not fields:
+                return
+            skipped = fields[0] == "SKIP"
+            cursor = word(fields[1] if skipped else fields[0])
+            if cursor in seen:
+                raise ArchiveError("归档目录返回重复游标")
+            seen.add(cursor)
+            if skipped:
+                run_id = word(fields[2])
+                if not run_id:
+                    raise ArchiveError("损坏的目录项没有有效轮号")
+                self.skipped_ids.append(run_id)
+                continue
+            yield self._description(fields[1:])
+
+    def info(self, run_id: int, medium: int | None = None) -> tuple[Status, dict[str, int | None]]:
+        """精确匹配介质和轮号；未指定介质且 NOR、TF 同号时由固件报告歧义。"""
+        args = () if medium is None else (medium,)
+        try:
+            desc = self._description(self.request("INFO", run_id, *args))
+        except CommandError as exc:
+            if exc.reason != "ARGS":
+                raise
+            desc = self.status(), {}
+        info, _ = desc
+        if info.state != READY or info.id != run_id or medium not in (None, info.medium):
+            raise ArchiveError("车端归档与指定的轮号或介质不符")
+        return desc
 
 
 def inventory(raw: BinaryIO, partial: bool) -> dict:
@@ -204,9 +298,10 @@ def content_check(raw: BinaryIO, size: int) -> int:
     return value
 
 
-def export(link: Link, directory: Path, wanted: int | None = None) -> Path:
+def export(link: Link, directory: Path, wanted: int | None = None, *, info: Status | None = None) -> Path:
     """只读导出一轮；中断时保留断点，最终以独立回读校验的 .bin 和回执交付。"""
-    info = link.status()
+    if info is None:
+        info = link.status() if wanted is None else link.info(wanted)[0]
     if info.state != READY or not info.id or wanted not in (None, info.id):
         raise ArchiveError(f"没有指定的 READY 轮，车端状态 {info}")
     directory = directory.resolve()
@@ -260,8 +355,13 @@ def commit(link: Link, directory: Path, run_id: int, allow_partial: bool = False
            source: str | None = None) -> None:
     """只对显式轮号提交；每次都复验持久原件和回执，复位后亦以相同三元组重试。"""
     directory = directory.resolve()
-    nor = directory / f"run-{run_id:08x}.bin"
-    tf = directory / f"tf-run-{run_id:08x}.bin"
+    def local_copy(prefix: str) -> Path:
+        """先查分轮归档，再兼容用户指定的单轮目录或旧平铺目录。"""
+        stem = f"{prefix}-{run_id:08x}"
+        nested = directory / stem / (stem + ".bin")
+        return nested if nested.is_file() else directory / (stem + ".bin")
+
+    nor, tf = local_copy("run"), local_copy("tf-run")
     if source is None and tf.exists() and nor.exists():
         raise ArchiveError("两种介质有同轮号原件，请指定 --medium nor 或 tf")
     dest = tf if source == "tf" or (source is None and tf.exists()) else nor
@@ -283,6 +383,15 @@ def commit(link: Link, directory: Path, run_id: int, allow_partial: bool = False
             raise ArchiveError("此轮为部分记录，需显式指定 --allow-partial")
         verify_receipt(receipt, receipt_bytes(dest, info))
         current = link.status()
+        if info.medium == 2 and current.state == READY and (current.medium, current.id) != (2, run_id):
+            # 多轮 TF 的 STATUS 只显示默认轮。删除其他轮时按介质和轮号核实其封存元组。
+            try:
+                current = link.info(run_id, info.medium)[0]
+            except CommandError as exc:
+                if exc.reason != "NOT_FOUND":
+                    raise
+                # 仅凭本地已复核的原件重试；车端必须另有对应轮号的持久删除凭据。
+                current = replace(current, state=EMPTY, id=run_id)
         # 老版本只有 partial；升级固件后仍能凭旧回执复验同轮，不推断当时缺失的原因位。
         medium = info.medium if info.medium is not None else (1 if current.medium is not None else None)
         reported = replace(current, flags=current.flags if info.flags is not None else None,
@@ -312,38 +421,8 @@ def run_number(value: str) -> int:
 
 def main() -> int:
     """有线维护入口；成功返回 0，通信或完整性失败返回 1。"""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", default="COM3")
-    sub = parser.add_subparsers(dest="op", required=True)
-    sub.add_parser("status")
-    export_cmd = sub.add_parser("export")
-    commit_cmd = sub.add_parser("commit")
-    for command in (export_cmd, commit_cmd):
-        command.add_argument("directory", type=Path)
-        command.add_argument("--run-id", type=run_number, required=command is commit_cmd)
-    commit_cmd.add_argument("--allow-partial", action="store_true")
-    commit_cmd.add_argument("--medium", choices=("nor", "tf"), help="两种介质轮号相同时选择原件")
-    args = parser.parse_args()
-    try:
-        with open_port(args.port, DEFAULT_BAUD) as port:
-            port.write_timeout = IO_WAIT_S
-            link = Link(port)
-            if args.op == "status":
-                info = link.status()
-                tf = TF_STATES[link.tf_state] if link.tf_state in range(len(TF_STATES)) else "unknown"
-                print(("EMPTY", "WRITING", "READY", "FAULT")[info.state], f"id=0x{info.id:08x}",
-                      f"bytes={info.size} crc32={info.crc:08x} partial={info.partial}",
-                      f"flags={info.flags:#04x}" if info.flags is not None else "flags=unknown",
-                      f"medium={MEDIA_NAMES.get(info.medium, 'legacy')} tf={tf}")
-            elif args.op == "export":
-                print(export(link, args.directory, args.run_id))
-            else:
-                commit(link, args.directory, args.run_id, args.allow_partial, args.medium)
-                print(f"已确认归档 0x{args.run_id:08x}")
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-    return 0
+    from wired_catalog import main_cli
+    return main_cli()
 
 
 if __name__ == "__main__":

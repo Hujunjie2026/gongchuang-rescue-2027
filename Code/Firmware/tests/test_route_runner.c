@@ -24,7 +24,6 @@ static const uint16_t times[] = {3500,4000,3500,4500,3500,4500};
 bool run_store_init(void) { return true; }
 uint8_t sample_log_media_state(void) { return no_card ? SAMPLE_MEDIA_ABSENT : probe_state; }
 bool run_store_refresh(void) { return !no_card; }
-bool run_store_tf_pending(void) { return !no_card && store.state == RUN_STORE_READY; }
 uint32_t run_store_watermark(void) { return watermark > store.id ? watermark : store.id; }
 void run_store_note_id(uint32_t id) { watermark = id; }
 run_store_info_t run_store_info(void) { return store; }
@@ -32,7 +31,7 @@ bool sample_log_begin(uint32_t id)
 {
     if (no_card) return true;
     if (create_fails) return false;
-    if (store.state != RUN_STORE_EMPTY || id <= store.id) return false;
+    if (store.state == RUN_STORE_WRITING || id <= store.id) return false;
     store = (run_store_info_t){.id=id,.state=RUN_STORE_WRITING};
     return true;
 }
@@ -213,7 +212,7 @@ static void offline_route(void)
     TEST_ASSERT_FALSE(store.partial);
     TEST_ASSERT_EQUAL(RUN_STORE_READY,store.state);
     request(2,124,0);
-    TEST_ASSERT_EQUAL(1,send());
+    TEST_ASSERT_EQUAL(2,send()); // 空步骤时长为零，仍应按参数错误拒绝。
     request(4,123,0);
     TEST_ASSERT_EQUAL(0,send());
     TEST_ASSERT_EQUAL_MEMORY(first,reply+11,11);
@@ -343,8 +342,9 @@ static void preset_status_after_preflight(void)
     req[1]++;
     TEST_ASSERT_EQUAL(0, send());
     request(8, 701, 0);
-    TEST_ASSERT_EQUAL(1, send()); // 永久记录尚未归档。
-    TEST_ASSERT_EQUAL(1, claims);
+    TEST_ASSERT_EQUAL(0, send()); // 历史 READY 不再占用下一轮的记录槽。
+    TEST_ASSERT_EQUAL(2, claims);
+    TEST_ASSERT_EQUAL_UINT32(700, route_runner_status().archive_id);
 }
 
 /** @brief 立即停车、换 tag 重发 START/STOP 都不产生第二段运动。 */

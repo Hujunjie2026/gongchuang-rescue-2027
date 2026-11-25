@@ -6,6 +6,7 @@
  * 回显会让每条命令出现两遍。用 PuTTY 等终端时请打开它的「本地回显」。
  */
 #include "cli_task.h"
+#include "archive_clock.h"
 #include "run_archive_cmd.h"
 
 #include <inttypes.h>
@@ -96,7 +97,9 @@ static cli_result_t cmd_mode(int argc, char *argv[]);
 /** 命令表（README §8）；min_args/max_args 不含命令名本身，参数个数由 cli_dispatch 先行检查。
  *  motor / stop / enc / bat 只供台架调试（README §8、Docs/tests/measurement-guide.md T10） */
 static const cli_cmd_t commands[] = {
-    {"archive", 2, 7, run_archive_cmd, "archive STATUS tag | EXPORT tag id offset64 count medium | COMMIT tag id size64 crc medium content (hex)"},
+    {"time", 1, 2, archive_clock_cmd, "time get | source | set <decimal Unix UTC microseconds>"},
+    {"clock", 1, 2, archive_clock_cmd, "clock get | source | set <decimal Unix UTC microseconds>"},
+    {"archive", 2, 7, run_archive_cmd, "archive STATUS tag | NEXT tag cursor | INFO tag id [medium] | EXPORT tag id offset64 count medium | COMMIT tag id size64 crc medium content | CLOCK tag utc_hi utc_lo (hex)"},
     {"help", 0, 0, cmd_help, "list commands"},
     {"ver", 0, 0, cmd_ver, "firmware version and build time"},
     {"uptime", 0, 0, cmd_uptime, "time since power-up (from TIM2 us timestamp)"},

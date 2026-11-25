@@ -55,6 +55,7 @@ logs/
 *.log
 sdlog_*.bin
 recordings/
+runs/
 datasets/
 *.mp4
 
