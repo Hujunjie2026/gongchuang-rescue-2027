@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import nrf_msg as nm
-from nrf_diag import (CAPABILITY_ID, Diagnostics, Grid, LEASE_RENEW_S, PROFILES, STATE_WAIT_S,
+from .nrf_diag import (CAPABILITY_ID, Diagnostics, Grid, LEASE_RENEW_S, PROFILES, STATE_WAIT_S,
                       STREAMS, U32_MASK, _subscribe, capability_issue)
 
 if TYPE_CHECKING:

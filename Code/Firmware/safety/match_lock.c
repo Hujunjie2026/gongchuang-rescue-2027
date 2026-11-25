@@ -18,11 +18,13 @@ typedef struct
     int max_argc;     /**< 允许的最大 argc（含命令名）；1 = 只放行不带参数的写法 */
 } gate_entry_t;
 
-/** 比赛模式下放行的命令：都只读取状态，不驱动执行器、不改配置、不抢别的任务的数据。
+/** 比赛模式下放行状态查询与有线停车归档，不驱动执行器、不改运动配置。
  *  不在表里的（motor、stop、led、selftest、uart、reboot、enc……）一律拒绝：
  *  enc 会取走编码器增量（encoder_read_delta 只能有一个读者，比赛中归控制任务），
  *  selftest 会改写 GT-24 的 TX_ADDR 打断无线链路 */
 static const gate_entry_t match_cli_allow[] = {
+    {"archive", 8}, /* 有线停车维护；COMMIT 含介质、64 位长度、CRC 和从原件复算的内容凭据。 */
+    {"dts", 1},
     {"help", 1}, {"ver", 1}, {"uptime", 1}, {"bat", 1}, {"mode", 1}, {"vlink", 1}, {"nrf", 1}, {"i2c", 1}, {"imu", 1}, {"tof", 1}, {"top", 1}, {"wdg", 1}, {"param", 1}, {"hwt", 1},
 };
 
@@ -31,12 +33,32 @@ void match_lock_init(match_lock_t *m)
     m->mode = MODE_DEBUG;
     m->stage = MATCH_KEY_WAIT_ARM;
     m->stable_ms = 0;
+    m->stop_held = false;
+    m->stop_release_ms = 0;
+}
+
+bool match_lock_stop_sample(match_lock_t *m, bool pressed)
+{
+    if (pressed)
+    {
+        // 首个低电平就禁止启动；丢弃与 STOP 重叠的半次 KEY0 按压。
+        m->stop_held = true;
+        m->stop_release_ms = 0;
+        m->stage = MATCH_KEY_WAIT_ARM;
+        m->stable_ms = 0;
+    }
+    else if (m->stop_held && ++m->stop_release_ms >= MATCH_KEY_RELEASE_MS)
+    {
+        // 松手必须连续稳定，触点反弹不能制造短暂的可启动窗口。
+        m->stop_held = false;
+    }
+    return m->stop_held;
 }
 
 bool match_lock_key_sample(match_lock_t *m, bool pressed)
 {
-    // 比赛模式是终态：不再看按键，复位才能离开
-    if (m->mode == MODE_MATCH)
+    // KEY1 优先，松开后 KEY0 须重新上膛。
+    if (m->stop_held)
     {
         return false;
     }
@@ -74,6 +96,8 @@ bool match_lock_key_sample(match_lock_t *m, bool pressed)
             if (m->stable_ms >= MATCH_KEY_RELEASE_MS)
             {
                 m->mode = MODE_MATCH;
+                m->stage = MATCH_KEY_ARMED;
+                m->stable_ms = 0;
                 return true;
             }
             return false;
@@ -101,16 +125,4 @@ bool match_gate_cli(run_mode_t mode, int argc, char *const argv[])
         }
     }
     return false;
-}
-
-bool match_gate_nrf(run_mode_t mode, uint8_t msg_id)
-{
-    // 调试模式不拦，未知编号由消息层丢弃
-    if (mode != MODE_MATCH)
-    {
-        return true;
-    }
-    // 比赛模式只放行 PING：它只让车回一条 PONG，不改变车辆的任何行为。
-    // 0x20–0x2F（控制和调参）以及其他所有编号都丢弃
-    return msg_id == (uint8_t)NRF_MSG_PING;
 }

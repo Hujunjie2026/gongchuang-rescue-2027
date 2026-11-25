@@ -12,7 +12,6 @@ I²C / UART / nRF / maix 各类错误计数、各链路实际速率。判定规�
 
 加速模式 ``--accel K``（例如 6 倍 × 5 分钟 ≈ 正常 30 分钟的事件数）：
 - 电脑发起的流量乘 K：MaixCAM2 上行各消息周期 ÷ K，命令行查询周期 ÷ K（最快 0.2 s）；
-- 同时经 nRF 以 ``--cmd-hz`` 发带序号命令（CMD_DRIVE(0, 0) 与 PARAM_GET 交替，不接执行器），统计最终失败数；
 - 每 30 s 查一次 top，检查堆余量是否随时间下降（泄漏要看趋势，不靠时长）。
 车自己定节奏的路径（BMI323 100 Hz、遥测 20 Hz、MaixCAM2 下行）加速不了，5 分钟只有 30 分钟的 1/6 样本；
 随时间累积的问题（发热、慢泄漏、71 分钟的定时器回绕）也压缩不了，所以 30 分钟正常模式保留作里程碑测试。
@@ -170,29 +169,6 @@ def maix_sender(sim: maix_sim.Sim, stop: threading.Event, accel: float) -> None:
         time.sleep(maix_sim.SEND_STEP_S)
 
 
-def nrf_commander(link: Link, stop: threading.Event, hz: float, res: dict[str, int]) -> None:
-    """以 hz 交替发 CMD_DRIVE(0, 0) 和 PARAM_GET（带序号、确认重发），统计结果，直到 stop。
-
-    Args:
-        link: nRF 链路。
-        stop: 停止标志。
-        hz: 命令频率。
-        res: 输出计数：sent、ok、first_try。
-    """
-    t0 = time.monotonic()
-    i = 0
-    while not stop.is_set():
-        if i % 2 == 0:
-            ok, att, _ = link.send_cmd(nm.CMD_DRIVE, 0, 0)
-        else:
-            ok, att, _ = link.send_cmd(nm.PARAM_GET, 1 + (i // 2) % 4)
-        res["sent"] += 1
-        res["ok"] += int(ok)
-        res["first_try"] += int(ok and att == 1)
-        i += 1
-        time.sleep(max(0.0, t0 + i / hz - time.monotonic()))
-
-
 def main() -> int:
     """运行浸泡测试并打印汇总。
 
@@ -206,17 +182,16 @@ def main() -> int:
     ap.add_argument("--minutes", type=float, default=30.0, help="运行时长（分钟）")
     ap.add_argument("--log", default="soak.log", help="命令行输出日志文件")
     ap.add_argument("--accel", type=float, default=1.0, help="电脑侧流量倍数（加速模式，见文件头），默认 1")
-    ap.add_argument("--cmd-hz", type=float, default=None, help="同时发 nRF 命令的频率；加速模式默认 10，正常模式默认不发")
     args = ap.parse_args()
     accel = max(1.0, args.accel)
-    cmd_hz = args.cmd_hz if args.cmd_hz is not None else (10.0 if accel > 1.0 else 0.0)
     query_period = max(QUERY_PERIOD_MIN_S, QUERY_PERIOD_S / accel)
     top_every = TOP_EVERY_ACCEL_S if accel > 1.0 else TOP_EVERY_S
 
     cli = CliPort(args.cli, Path(args.log))
     data = open_port(args.data, maix_sim.DATA_BAUD)
     data.timeout = maix_sim.READ_TIMEOUT_S
-    link = Link(open_port(args.radio, 115200))
+    radio = open_port(args.radio, 115200)
+    link = Link(radio)
 
     # 准备：打开 MaixCAM2 链路并清零三条链路的统计；记下起始状态
     cli.query("vlink on")
@@ -227,11 +202,8 @@ def main() -> int:
     data.reset_input_buffer()
     sim = maix_sim.Sim(data)
     stop = threading.Event()
-    cmd_res = {"sent": 0, "ok": 0, "first_try": 0}
     threads = [threading.Thread(target=sim.rx_loop, daemon=True),
                threading.Thread(target=maix_sender, args=(sim, stop, accel), daemon=True)]
-    if cmd_hz > 0:
-        threads.append(threading.Thread(target=nrf_commander, args=(link, stop, cmd_hz, cmd_res), daemon=True))
     for th in threads:
         th.start()
 
@@ -285,12 +257,12 @@ def main() -> int:
     for th in threads:
         th.join(timeout=JOIN_TIMEOUT_S)
     link.close()
-    link.ser.close()
+    radio.close()
     data.close()
     cli.close()
 
     # ---- 汇总 ----
-    print(f"[soak] ran {elapsed / 60:.1f} min, accel x{accel:g}, cli every {query_period:.2f} s, nrf cmd {cmd_hz:g} Hz")
+    print(f"[soak] ran {elapsed / 60:.1f} min, accel x{accel:g}, cli every {query_period:.2f} s，无线被动监听")
     print("[soak] stack_free_min_B: " + " ".join(f"{k}={v}" for k, v in sorted(stack_min.items())))
     print("[soak] cpu_max_%: " + " ".join(f"{k}={v:.1f}" for k, v in sorted(cpu_max.items())))
     if loads:
@@ -333,11 +305,7 @@ def main() -> int:
     errors += ns.lost_frames + ns.crc_errors + nt.get("fail", 0)
     # 复位：运行期间看门狗复位次数的增量；另外 uptime 比运行时间短也说明中途复位过（任何原因）
     # nRF 命令：最终失败计入错误
-    if cmd_res["sent"]:
-        print(f"[soak] nrf cmd: sent={cmd_res['sent']} first_try={cmd_res['first_try']} "
-              f"({cmd_res['first_try'] / cmd_res['sent'] * 100:.2f}%) final_ok={cmd_res['ok']} "
-              f"failed={cmd_res['sent'] - cmd_res['ok']}")
-        errors += cmd_res["sent"] - cmd_res["ok"]
+
     # 堆趋势：第一次 top 之后堆余量不应下降（下降 = 有泄漏；分配都在启动时完成）
     if len(heap_free) >= 2:
         drop = heap_free[1] - min(heap_free[1:])

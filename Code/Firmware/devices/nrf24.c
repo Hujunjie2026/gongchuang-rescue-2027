@@ -40,6 +40,7 @@
 #define STATUS_RX_DR (1u << 6)  /**< 收到新包；写 1 清除 */
 #define STATUS_TX_DS (1u << 5)  /**< 发送完成（开自动应答时 = 收到 ACK）；写 1 清除 */
 #define STATUS_MAX_RT (1u << 4) /**< 重发次数用完；写 1 清除，不清除就不能再通信 */
+#define STATUS_RESERVED (1u << 7) /**< Table 28：恒为 0，浮空 MISO 的 0xff 不能作为 IRQ 或 ACK。 */
 #define STATUS_IRQ_ALL (STATUS_RX_DR | STATUS_TX_DS | STATUS_MAX_RT)
 /** FIFO_STATUS bit0 RX_EMPTY：1 = RX FIFO 空（Table 28，p.61） */
 #define FIFO_RX_EMPTY (1u << 0)
@@ -149,7 +150,7 @@ static bool command(uint8_t cmd, const uint8_t *tx_data, uint8_t *rx_data, size_
         memset(&tx[1], NRF24_CMD_NOP, len);
     }
 
-    if (!spi1_xfer(&nrf24_dev, tx, rx, 1 + len))
+    if (!spi1_xfer(&nrf24_dev, tx, rx, 1 + len) || (rx[0] & STATUS_RESERVED) != 0u)
     {
         return false;
     }
@@ -363,10 +364,11 @@ bool nrf24_configure(const nrf24_cfg_t *cfg)
     rx_active = false;
     ce_set(false);
     cur_cfg = *cfg;
-    bool ok = write1(NRF24_REG_CONFIG, (uint8_t)(config_value(false) & ~CONFIG_PWR_UP));
+    if (!write1(NRF24_REG_CONFIG, (uint8_t)(config_value(false) & ~CONFIG_PWR_UP)))
+        return false; // 未确认掉电命令成功，不继续改地址或 FIFO。
 
     // 第 2 步：地址宽度 5 字节；收发地址相同（开自动应答时 PTX 在 RX_ADDR_P0 上等 ACK，p.59 TX_ADDR 说明）
-    ok &= write1(NRF24_REG_SETUP_AW, SETUP_AW_5BYTES);
+    bool ok = write1(NRF24_REG_SETUP_AW, SETUP_AW_5BYTES);
     ok &= nrf24_write_reg(NRF24_REG_TX_ADDR, cfg->addr, NRF24_ADDR_LEN);
     ok &= nrf24_write_reg(NRF24_REG_RX_ADDR_P0, cfg->addr, NRF24_ADDR_LEN);
     // 只开接收通道 0
@@ -410,10 +412,35 @@ bool nrf24_configure(const nrf24_cfg_t *cfg)
     uint8_t ch_rb = read1(NRF24_REG_RF_CH, &ok);
     uint8_t rf_rb = read1(NRF24_REG_RF_SETUP, &ok);
     uint8_t cfg_rb = read1(NRF24_REG_CONFIG, &ok);
-    ok = ok && ch_rb == cfg->channel && rf_rb == rf && cfg_rb == config_value(false);
+    uint8_t retr_rb = read1(NRF24_REG_SETUP_RETR, &ok);
+    uint8_t aa_rb = read1(NRF24_REG_EN_AA, &ok);
+    uint8_t pw_rb = read1(NRF24_REG_RX_PW_P0, &ok);
+    uint8_t feature_rb = read1(NRF24_REG_FEATURE, &ok);
+    uint8_t dynpd_rb = read1(NRF24_REG_DYNPD, &ok);
+    // SPI 传输完成不代表器件接受了设置。核对桥依赖的 ACK、重试和实际包长模式。
+    ok = ok && ch_rb == cfg->channel && rf_rb == rf && cfg_rb == config_value(false) &&
+         retr_rb == retr && aa_rb == (cfg->auto_ack ? PIPE0_BIT : 0u) &&
+         pw_rb == (cfg->dyn_payload ? NRF24_MAX_PAYLOAD : cfg->payload_len) &&
+         feature_rb == (cfg->dyn_payload ? FEATURE_EN_DPL : 0u) &&
+         dynpd_rb == (cfg->dyn_payload ? PIPE0_BIT : 0u);
 
     configured = ok;
     return ok;
+}
+
+/**
+ * @brief 只读核对完整 PRX CONFIG。成功返回 true；读失败或值失配时撤 CE 并要求完整重配。
+ * 仅射频持有任务调用；一次 SPI 事务，不能在 ISR 内调用。
+ */
+static bool verify_prx_config(void)
+{
+    uint8_t actual;
+    if (nrf24_read_reg(NRF24_REG_CONFIG, &actual, 1) && actual == config_value(true))
+        return true;
+    // 可能已复位，仅重写 CONFIG 会掩盖频道、地址和重试寄存器已经丢失的事实。
+    nrf24_rx_stop();
+    configured = false;
+    return false;
 }
 
 bool nrf24_rx_start(void)
@@ -422,11 +449,17 @@ bool nrf24_rx_start(void)
     {
         return false;
     }
-    // PRIM_RX = 1 后拉高 CE：130 µs 后开始监听（Tstby2a）
-    bool ok = write1(NRF24_REG_CONFIG, config_value(true));
+    // 已经监听时只读核对；Table 20 的配置写入要求待机，不能在 CE 高时重复写 CONFIG。
+    if (!rx_active && !write1(NRF24_REG_CONFIG, config_value(true)))
+    {
+        nrf24_rx_stop(); // PTX/PRX 状态无法确认时保持 CE 低，尤其不能意外启动残留 TX 包。
+        return false;
+    }
+    if (!verify_prx_config())
+        return false;
     ce_set(true);
-    rx_active = ok;
-    return ok;
+    rx_active = true;
+    return true;
 }
 
 void nrf24_rx_stop(void)
@@ -454,12 +487,15 @@ bool nrf24_rx_read(uint8_t *buf, uint8_t *len, bool *rpd)
     uint8_t n = cur_cfg.payload_len;
     if (cur_cfg.dyn_payload)
     {
-        ok &= command(NRF24_CMD_R_RX_PL_WID, NULL, &n, 1, NULL);
-        if (!ok || n == 0u || n > NRF24_MAX_PAYLOAD)
+        if (!command(NRF24_CMD_R_RX_PL_WID, NULL, &n, 1, NULL))
+            return false; // 未读到宽度，保留 FIFO 供下次重试。
+        if (n == 0u || n > NRF24_MAX_PAYLOAD)
         {
-            (void)command(NRF24_CMD_FLUSH_RX, NULL, NULL, 0, NULL);
-            (void)write1(NRF24_REG_STATUS, STATUS_RX_DR);
-            cnt.rx_bad++;
+            if (write1(NRF24_REG_STATUS, STATUS_RX_DR) &&
+                command(NRF24_CMD_FLUSH_RX, NULL, NULL, 0, NULL))
+            {
+                cnt.rx_bad++;
+            }
             return false;
         }
     }
@@ -469,10 +505,9 @@ bool nrf24_rx_read(uint8_t *buf, uint8_t *len, bool *rpd)
     {
         *rpd = (read1(NRF24_REG_RPD, &ok) & 0x01u) != 0u;
     }
-    // 读负载（读完芯片自动从 FIFO 删除），再清 RX_DR
-    ok &= command(NRF24_CMD_R_RX_PAYLOAD, NULL, buf, n, NULL);
-    ok &= write1(NRF24_REG_STATUS, STATUS_RX_DR);
-    if (!ok)
+    // 先完成可能失败的辅助读取及 RX_DR 清除，再弹出负载。调用者依 FIFO_STATUS 继续排空。
+    if (!ok || !write1(NRF24_REG_STATUS, STATUS_RX_DR) ||
+        !command(NRF24_CMD_R_RX_PAYLOAD, NULL, buf, n, NULL))
     {
         return false;
     }
@@ -484,21 +519,23 @@ bool nrf24_rx_read(uint8_t *buf, uint8_t *len, bool *rpd)
 nrf24_tx_result_t nrf24_tx(const uint8_t *buf, uint8_t len, uint32_t timeout_ms)
 {
     // 包长检查：静态包长必须正好等于配置值（接收方按 RX_PW 收，长度不同对方收不到）
-    if (!configured || len == 0u || len > NRF24_MAX_PAYLOAD ||
+    if (!configured || buf == NULL || len == 0u || len > NRF24_MAX_PAYLOAD ||
         (!cur_cfg.dyn_payload && len != cur_cfg.payload_len) || timeout_ms == 0u)
     {
         return NRF24_TX_ERR;
     }
     bool was_rx = rx_active;
 
-    // 第 1 步：离开 RX（CE 低）→ 切成 PTX → 清掉 TX FIFO 残留和旧标志 → 写负载
-    ce_set(false);
-    rx_active = false;
-    bool ok = write1(NRF24_REG_CONFIG, config_value(false));
-    ok &= command(NRF24_CMD_FLUSH_TX, NULL, NULL, 0, NULL);
-    ok &= write1(NRF24_REG_STATUS, STATUS_TX_DS | STATUS_MAX_RT);
-    ok &= command(NRF24_CMD_W_TX_PAYLOAD, buf, NULL, len, NULL);
-    if (!ok)
+    // 先撤 CE，再核对切换前的 PRX 寄存器；PTX 写入会抹去芯片的复位值。
+    nrf24_rx_stop();
+    if (was_rx && !verify_prx_config())
+        return NRF24_TX_ERR;
+
+    // 第 1 步：切成 PTX → 清掉 TX FIFO 残留和旧标志 → 写负载。
+    if (!write1(NRF24_REG_CONFIG, config_value(false)) ||
+        !command(NRF24_CMD_FLUSH_TX, NULL, NULL, 0, NULL) ||
+        !write1(NRF24_REG_STATUS, STATUS_TX_DS | STATUS_MAX_RT) ||
+        !command(NRF24_CMD_W_TX_PAYLOAD, buf, NULL, len, NULL))
     {
         if (was_rx)
         {
@@ -525,6 +562,12 @@ nrf24_tx_result_t nrf24_tx(const uint8_t *buf, uint8_t len, uint32_t timeout_ms)
             res = NRF24_TX_ERR;
             break;
         }
+        // 单包发送前已清两位；同拍读到两个互斥终态不能确认本包成功。
+        if ((st & (STATUS_TX_DS | STATUS_MAX_RT)) == (STATUS_TX_DS | STATUS_MAX_RT))
+        {
+            res = NRF24_TX_ERR;
+            break;
+        }
         if ((st & STATUS_TX_DS) != 0u)
         {
             res = NRF24_TX_OK;
@@ -544,32 +587,35 @@ nrf24_tx_result_t nrf24_tx(const uint8_t *buf, uint8_t len, uint32_t timeout_ms)
     }
 
     // 第 4 步：统计重发次数，清标志；MAX_RT 时负载还在 TX FIFO，必须清掉（p.59 MAX_RT 说明）
-    bool ok2 = true;
-    uint8_t obs = read1(NRF24_REG_OBSERVE_TX, &ok2);
-    cnt.tx_retries += obs & OBSERVE_ARC_CNT_MASK;
-    (void)write1(NRF24_REG_STATUS, STATUS_TX_DS | STATUS_MAX_RT);
-    if (res != NRF24_TX_OK)
+    if (res != NRF24_TX_OK && res != NRF24_TX_MAX_RT)
     {
-        (void)command(NRF24_CMD_FLUSH_TX, NULL, NULL, 0, NULL);
+        // CE 已低，但硬件可能还在自动重试。禁止复用未知终态；下次 configure 先掉电再清 FIFO。
+        if (res == NRF24_TX_TIMEOUT)
+            cnt.tx_timeout++;
+        configured = false;
+        return res;
     }
+    uint8_t obs;
+    if (nrf24_read_reg(NRF24_REG_OBSERVE_TX, &obs, 1))
+        cnt.tx_retries += obs & OBSERVE_ARC_CNT_MASK; // 只累计已读到的本包终态统计。
     if (res == NRF24_TX_OK)
     {
         cnt.tx_ok++;
     }
-    else if (res == NRF24_TX_MAX_RT)
+    else
     {
         cnt.tx_max_rt++;
     }
-    else if (res == NRF24_TX_TIMEOUT)
+    if (!write1(NRF24_REG_STATUS, STATUS_TX_DS | STATUS_MAX_RT) ||
+        (res == NRF24_TX_MAX_RT && !command(NRF24_CMD_FLUSH_TX, NULL, NULL, 0, NULL)))
     {
-        cnt.tx_timeout++;
+        configured = false; // 标志或队首残包未清，必须由持有者重新配置才能继续使用。
+        return NRF24_TX_ERR;
     }
 
     // 第 5 步：回到调用前的模式
-    if (was_rx)
-    {
-        (void)nrf24_rx_start();
-    }
+    if (was_rx && !nrf24_rx_start())
+        return NRF24_TX_ERR;
     return res;
 }
 
@@ -583,13 +629,15 @@ bool nrf24_rpd_sample(uint8_t ch, bool *hit)
     configured = false;
     // 设频道（CE 低时才能改）→ PRX → CE 高进入 RX → 等 RPD 稳定 → 读 → CE 低
     ce_set(false);
-    bool ok = write1(NRF24_REG_RF_CH, ch);
-    ok &= write1(NRF24_REG_CONFIG, (uint8_t)(CONFIG_EN_CRC | CONFIG_PWR_UP | CONFIG_PRIM_RX));
+    rx_active = false;
+    if (!write1(NRF24_REG_RF_CH, ch) ||
+        !write1(NRF24_REG_CONFIG, (uint8_t)(CONFIG_EN_CRC | CONFIG_PWR_UP | CONFIG_PRIM_RX)))
+        return false; // 只在成功选定 PRX 后启动扫描。
     ce_set(true);
     delay_us(NRF24_RPD_SETTLE_US);
+    bool ok = true;
     uint8_t v = read1(NRF24_REG_RPD, &ok);
     ce_set(false);
-    rx_active = false;
     *hit = (v & 0x01u) != 0u;
     return ok;
 }

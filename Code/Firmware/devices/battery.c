@@ -3,6 +3,8 @@
  * @brief 电池电压测量的实现（HAL 适配层），接口说明见 battery.h；换算在 battery_calc.c。
  */
 #include "battery.h"
+#include "sample_log.h"
+#include "time_us.h"
 
 #include "adc.h"
 #include "battery_calc.h"
@@ -54,13 +56,18 @@ static bool read_locked(battery_reading_t *out)
             (void)HAL_ADC_Stop(&hadc1);
             return false;
         }
-        sum += HAL_ADC_GetValue(&hadc1);
+        uint16_t raw = (uint16_t)HAL_ADC_GetValue(&hadc1);
+        sum += raw;
         (void)HAL_ADC_Stop(&hadc1);
+        // 每个转换都有独立读完时标；即使下一次转换失败，已经取得的原码也能复盘。
+        sample_log_capture(SAMPLE_ADC, time_us(), &raw, sizeof raw);
     }
 
     // 四舍五入求平均（加一半再除），再换算成电压
     out->adc_raw = (sum + BATTERY_AVG_SAMPLES / 2u) / BATTERY_AVG_SAMPLES;
     out->mv = battery_calc_mv(out->adc_raw);
+    _Static_assert(sizeof *out == 8u, "ADC average and millivolts");
+    sample_log_capture(SAMPLE_BATTERY, time_us(), out, sizeof *out);
     return true;
 }
 

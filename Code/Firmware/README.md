@@ -262,7 +262,8 @@ python Code/Tools/flash.py --port COM3 --no-build
 | `top [ms]` | 各任务 CPU 占用（统计窗口默认 1000 ms）、栈余量最小值、堆余量、复位原因、看门狗复位次数（T15） |
 | `wdg [test]` | 各被监视任务距上次报到的毫秒数、复位原因、上一轮卡死的任务；`test` 打开永不报到的假任务，约 0.5 s 后停止喂狗、1–3 s 内复位（验证看门狗链路） |
 | `param [set <id> <v> \| save \| load \| defaults]` | 可调参数表（编号见 nrf-link.md §4）：列表、改内存值（立即生效）、写 W25Q16（两个 4 KB 扇区轮流写，掉电不丢旧值）、重新读、恢复默认 |
-| `mode` | 只查询是否已经启动及启动后的毫秒数；不支持软件启动。按下并松开 KEY0 是唯一启动入口 |
+| `mode` | 查询 KEY0 所锁存的模式和计时；本轮路线实际运行状态见无线 0x1E。KEY0 与无线 START 都可启动内置任务 |
+| `dts` | 只读右、左、后三路 DTS6012M 的距离、读数年龄和错误计数。`mm` 为最近有效距离，`age_ms` 为距离上次更新的毫秒数。 |
 
 **电机安全**（第二批起，详见 [`devices/motor.h`](devices/motor.h)）：
 - 上电默认两路电机滑行（AT8236 IN1 = IN2 = 0），自检不驱动电机。
@@ -270,19 +271,15 @@ python Code/Tools/flash.py --port COM3 --no-build
 - 占空比和时长超出上限时直接拒绝，不钳位。
 - 比赛模式下命令行只放行只读命令，见下面「比赛模式锁」。
 
-**比赛模式锁**（`safety/match_lock.h`，`app/safety_task.h`；实测 [`measurement-guide.md`](../../Docs/tests/measurement-guide.md) T14）：
-- 一键启动 = KEY0（PB9）：上电后先稳定松开 200 ms 才「上膛」，然后按下 ≥ 30 ms、**松开** ≥ 30 ms 时进入比赛模式。在松手时启动，启动那一刻手已经离开车身（赛题：启动后不得触碰作品）；上电时按着或按键卡死都不会误启动。safety 任务 1 kHz 轮询。
-- 比赛模式只能由复位退出。进入时：两路电机滑行并从此拒绝 `motor`（驱动层 `motor_lock_manual`）、重新打开 MaixCAM2 链路；HEARTBEAT 的 mode 字段变为 1。
-- 命令行把关是「先查、后执行」，刚好在两者之间切换模式时，执行点自己兜底：电机驱动拒绝人工指令、`vision_link_enable(false)` 被忽略、心跳任务在比赛模式下不理会 `led` 的手动状态、`uart loop` 每包检查并中止。
-- 命令行白名单（其余一律回复 `denied: …`）：`help` `ver` `uptime` `bat` 以及不带参数的 `mode` `vlink` `nrf` `i2c` `imu` `tof` `top` `wdg` `param`。
-- nRF 上行消息只处理 `PING`，其余丢弃（[`nrf-link.md`](../../Docs/protocols/nrf-link.md) §6）；链路不能被关闭，进入比赛模式时会被重新打开。`enc` 也被拒绝：它会取走编码器增量，比赛中归控制任务。
-- 比赛模式下 `reboot boot` 被拒绝，`flash.py` 会自动改走 DTR/RTS 备用路线（§7.1）；也可以按复位键回到调试模式再烧。
+**启动与停止**（[ADR-0009](../../Docs/adr/0009-run-controls-and-recording.md)）。KEY0（PB9）稳定按放或无线 START 请求当前固化任务，路线任务检查传感器、归档状态和电机所有权后才能输出。KEY1（PB8）按下或无线 STOP 撤销驱动并结束记录。KEY1 按住期间禁止启动，稳定释放后才重新开放。当前固化任务为 5 m 方场路线。省略 TF 卡时可正常运行，插入可写 FAT32 卡后才逐个保存成功采得的样本。
+
+KEY0 仍锁存有线人工调试命令，禁止点动或调参。任务启停、正在运行和待归档轮分别在路线遥测中报告。正式比赛的人工操作另见赛题运行文件第 14 页。
 
 **I²C 传感器**（`app/sensors.h`；实测 T13）：传感器由 GOD6 供电，先插 USB 再开 D157B 时比主控晚约 100 ms 上电。imu / tof 任务初始化失败不算故障，每 500 ms 重试（连续 10 次失败后改为 10 s 一次），在线后连续 5 次读失败回到重试；状态变化时打印 `[imu] …` / `[tof] …` 一行。总线超时或总线错误时 `bsp/i2c_bus.c` 自动恢复总线（9 个 SCL 时钟 + STOP + 重新初始化）。
 
 **看门狗**（`safety/wdg_monitor.h`、`app/safety_task.c`）：safety 任务每 100 ms 检查一次，telemetry、vision_link、imu、heartbeat 都在 1 s 内、tof 在 2 s 内报到过才喂 IWDG；有任务超时就停止喂狗，IWDG 在 1.02–2.82 s 后复位。卡死的任务名先写进 `.noinit`，复位后启动信息打印 `reset=iwdg iwdg_resets=N stalled=<任务>`。命令行任务不受监视（`nrf scan`、`imu noise` 等实验命令会长时间阻塞）。
 
-**参数**（`app/params.h`、`protocol/param_blob.h`）：上电后命令行任务在自检前从 W25Q16 最后两个扇区读回参数（`[params] loaded from flash` / `using defaults`）；`PARAM_SET`（nRF）和 `param set` 只改内存，`param save` 才写 Flash。
+**参数**（`app/params.h`、`protocol/param_blob.h`）：上电后命令行任务在自检前从 W25Q16 最后两个扇区读回参数（`[params] loaded from flash` / `using defaults`）；有线 `param set` 只改内存，`param save` 才写 Flash。
 
 **自检项与判定标准**：
 

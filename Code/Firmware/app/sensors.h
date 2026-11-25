@@ -39,7 +39,7 @@ typedef struct
     uint32_t errors;      /**< 在线时读失败次数 */
     uint32_t init_tries;  /**< 初始化尝试次数（含成功的那次） */
     uint32_t onlines;     /**< 进入在线状态的次数（> 1 说明中途掉线过） */
-    uint32_t dups;        /**< 和上一次完全相同的样本 / 帧数（板载 MCU 没刷新数据） */
+    uint32_t dups;        /**< 与前一笔逐字节相同的次数；量化后的相同值不能证明模块未刷新 */
     uint32_t read_us;     /**< 最近一次成功读取的耗时（µs，含等待） */
     uint32_t read_us_max; /**< 成功读取的最长耗时（µs） */
 } sensor_stats_t;
@@ -63,8 +63,8 @@ typedef struct
 
 /** IMU 采样周期（ms）：100 Hz，够俯仰 / 横滚和冲击检测用（冲击以后改由 INT1 中断，pinmap.md） */
 #define IMU_PERIOD_MS 10u
-/** 点阵激光读取周期（ms）：约 15 Hz。DS13865 Rev 6 p.3 只写「最高 60 Hz」；8×8 模式最高 15 Hz 出自 ST UM3038
- *  （待核实）；实际帧率由板上 RP2040 固件决定，读快了只会读到重复帧（统计 dups，T13） */
+/** 点阵读取周期（ms）。ST UM3038 §4.4 表 2：8×8 最高 15 Hz，4×4 最高 60 Hz；
+ *  主控成功读取次数包含可能重复的光学帧。 */
 #define TOF_PERIOD_MS 66u
 /** 离线时的重试间隔（ms）：覆盖「主控先上电、传感器约 100 ms 后才上电」的情况 */
 #define SENSOR_RETRY_MS 500u

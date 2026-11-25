@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from nrf_diag import run_all
-from nrf_inertial import STREAM_IDS, run_capture
-from nrf_jog import run_wheels, valid_wheels
+from .nrf_inertial import STREAM_IDS, run_capture
+from .nrf_jog import run_wheels, valid_wheels
 
 if TYPE_CHECKING:
     from nrf_term import Link

@@ -151,6 +151,13 @@ SECTIONS
 
   _siccmram = LOADADDR(.ccmram);
 
+  /* 逐样本采集队列只由 CPU 访问，游标在每次开轮时清零，块在提交前全部填好。
+     不从 Flash 搬运旧值。SDIO DMA 只能使用普通 SRAM 中单独的对齐缓冲。 */
+  .sample_queue (NOLOAD) : ALIGN(4)
+  {
+    *(.sample_queue)
+  } >CCMRAM
+
   /* CCM-RAM section
   *
   * IMPORTANT NOTE!

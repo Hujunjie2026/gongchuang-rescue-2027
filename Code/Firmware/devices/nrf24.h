@@ -87,8 +87,8 @@ typedef enum
 {
     NRF24_TX_OK = 0,      /**< 已发出（开自动应答时表示收到了 ACK） */
     NRF24_TX_MAX_RT,      /**< 重发次数用完仍没收到 ACK，包已丢弃 */
-    NRF24_TX_TIMEOUT,     /**< 超时没等到 TX_DS / MAX_RT（芯片异常或 IRQ 没接好） */
-    NRF24_TX_ERR,         /**< 参数非法、未配置或 SPI 失败 */
+    NRF24_TX_TIMEOUT,     /**< 截止时最后一次 STATUS 仍无终态，需要重新配置。 */
+    NRF24_TX_ERR,         /**< 参数、总线、状态、清理或恢复接收失败；可能已经发出。 */
 } nrf24_tx_result_t;
 
 /** 自检的结果和读到的原始数值，供命令行逐项打印 */
@@ -184,9 +184,10 @@ bool nrf24_configure(const nrf24_cfg_t *cfg);
 
 /**
  * @brief 进入 RX 模式（PRIM_RX = 1、CE = 1），开始收包。
- * @return SPI 成功返回 true；未配置返回 false
+ * @return CONFIG 读回与 PRX 配置一致且 CE 已拉高返回 true；失败时 CE 保持低。
  *
- * 130 µs 后（Tstby2a，Table 16）开始真正收包。只能在任务里调用。
+ * 首次进入后 130 µs（Tstby2a，Table 16）开始真正收包。已在 PRX 时只读核对模式；
+ * 配置值不符需重新 nrf24_configure()。只能在任务里调用。
  */
 bool nrf24_rx_start(void);
 
@@ -204,12 +205,13 @@ void nrf24_rx_stop(void);
  * @param rpd  输出（可为 NULL）：收到这包时锁存的 RPD（> −64 dBm 为 true，§6.4）
  * @return 取到一包返回 true；FIFO 空、SPI 失败或包长非法（> 32，按手册清空 RX FIFO）返回 false
  *
- * 取完后清 RX_DR 标志。FIFO 里可能还有包，调用方应循环调用直到返回 false。只能在任务里调用。
+ * 成功读取宽度和可选 RPD 后先清 RX_DR，再弹出负载。辅助事务失败时可再次查询 FIFO。
+ * FIFO 里可能还有包，调用方应循环调用直到返回 false。只能在任务里调用。
  */
 bool nrf24_rx_read(uint8_t *buf, uint8_t *len, bool *rpd);
 
 /**
- * @brief 发一包，阻塞到发完（或重发用完、超时），然后回到调用前的模式（RX 或待机）。
+ * @brief 发一包，阻塞等待本包终态；清理成功后恢复调用前的模式（RX 或待机）。
  * @param buf        负载
  * @param len        字节数：静态包长时必须等于配置的 payload_len；动态包长时 1..32
  * @param timeout_ms 等待 TX_DS / MAX_RT 的超时（ms），≥ 1
@@ -217,6 +219,9 @@ bool nrf24_rx_read(uint8_t *buf, uint8_t *len, bool *rpd);
  *
  * 发送期间 RX 暂停（单收发器半双工），并屏蔽 RX_DR 对 IRQ 的作用：发送前已到达、还没读走的包让 RX_DR
  * 保持为 1 时 IRQ 一直是低电平，TX_DS 就产生不了下降沿。等待用 IRQ（PG8）唤醒。只能由持有者调用。
+ * 从 PRX 发送时先读原 CONFIG；读失败或失配时不装包，须完整重配。未确认终态或清理失败时
+ * 同样保持 CE 低并要求重配；接收恢复失败可用 rx_start 检查。
+ * 返回 ERR 不代表对端一定未收到。驱动不会为恢复模式而重发业务负载。
  */
 nrf24_tx_result_t nrf24_tx(const uint8_t *buf, uint8_t len, uint32_t timeout_ms);
 
@@ -254,10 +259,10 @@ typedef struct
     uint32_t irqs;      /**< PG8 中断次数 */
     uint32_t rx_pkts;   /**< 取到的包数 */
     uint32_t rx_bad;    /**< 包长非法而清空 RX FIFO 的次数 */
-    uint32_t tx_ok;     /**< 发送成功 */
+    uint32_t tx_ok;     /**< 观察到有效 TX_DS 的包数，即使其后恢复接收失败也计入。 */
     uint32_t tx_max_rt; /**< 重发用完 */
     uint32_t tx_timeout; /**< 发送超时 */
-    uint32_t tx_retries; /**< 累计重发次数（每包 ARC_CNT 之和） */
+    uint32_t tx_retries; /**< 已取得有效终态且成功读到的 ARC_CNT 之和。 */
 } nrf24_counters_t;
 
 /**

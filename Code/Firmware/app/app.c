@@ -10,6 +10,7 @@
  *   | tof         | AboveNormal| 2 KB | SEN0628 8×8 约 15 Hz 轮询（sensors.h）    |
  *   | vision_link | Normal     | 2 KB | MaixCAM2 链路收发、时间同步（vision_link.h） |
  *   | hwt         | Normal     | 1.25 KB | USART3 被动解析、发布航向快照（hwt101.h） |
+ *   | dts         | BelowNormal| 1.5 KB（静态） | UART4 右、USART6 左、PF3/PF4 后测距；不驱动执行器 |
  *   | telemetry   | BelowNormal| 2 KB | nRF 遥测 20 Hz、PING/PARAM 应答、比赛模式把关（telemetry.h） |
  *   | heartbeat   | Low1       | 1 KB | LED0 1 Hz 闪烁、LED1 自检状态、临时喂狗   |
  *   | cli         | Low        | 4 KB | 启动信息、自检、命令行                    |
@@ -20,6 +21,7 @@
 
 #include "battery.h"
 #include "cli_task.h"
+#include "dts_task.h"
 #include "cmsis_os.h"
 #include "encoder.h"
 #include "heartbeat.h"
@@ -30,12 +32,14 @@
 #include "motor.h"
 #include "nrf24.h"
 #include "params.h"
+#include "route_test.h"
 #include "safety_task.h"
 #include "sensors.h"
 #include "telemetry.h"
 #include "spi1.h"
 #include "uart_tx.h"
 #include "vision_link.h"
+#include "w25q16.h"
 
 /** 心跳任务栈：只写 GPIO、不打印，256 个字（1 KB）绰绰有余 */
 #define HEARTBEAT_STACK_BYTES (256u * 4u)
@@ -60,6 +64,7 @@ void app_start(void)
     // 先建共享资源的锁，再建会用到它们的任务
     log_init();
     spi1_init();
+    w25q16_create_lock();
     i2c_bus_init();
     params_init();
     nrf24_create_lock();
@@ -82,4 +87,6 @@ void app_start(void)
     hwt101_start();
     telemetry_start();
     sensors_start();
+    dts_task_start();
+    route_test_start();
 }

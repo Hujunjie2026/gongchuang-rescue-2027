@@ -1,6 +1,14 @@
 # Tools — PC 端工具
 
-计划包含：nRF 遥测和调参上位机、SD 卡日志解析、协议定义生成器（`protocol/`，从 YAML 生成 C 和 Python 代码）、标定工具。
+无线终端默认被动记录遥测。需要取回一轮的全部本地记录时使用有线归档工具。
+
+### 停车后通过 COM3 归档
+
+在本目录运行 `python wired_run.py --port COM3 status` 查看待取轮。运行 `python wired_run.py --port COM3 export ./runs` 将原件和校验回执保存到电脑，支持中断后继续。核对轮号后运行 `python wired_run.py --port COM3 commit ./runs --run-id 0x实际轮号`。工具会重新读取本地正式文件并核对介质、长度和校验值；部分记录还需显式指定 `--allow-partial`。无卡运行只留下电脑当时成功收到的无线遥测。
+
+### 在电脑上逐样本复盘
+
+在本目录运行 `python sample_decode.py 路径/run-轮号.bin`，可把新版 SLG1 原件解码成 JSON Lines。每个事件占一行，含来源、主控采集时标 `mcu_us`、原始小端载荷 `raw_hex` 和已知类型的解码结果。点阵保留全部 64 个位置和无效值；DTS 的原始距离字须结合量程判断。时标按 32 位微秒计数，跨回绕分析时取模。旧版 64 字节路线记录仍可用 `nrf_run.decode_csv` 解码。
 
 ## ⚠️ 打开 COM 口时防止主控复位
 
@@ -28,11 +36,13 @@ ser.open()
 | `loop_pkt.py` | 回环测试包的 CRC、编码、解析（与固件 `protocol/loop_pkt.c` 同格式，共用金标准向量） |
 | `maix_sim.py` | 用 `Code/Vision/link` 扮演 MaixCAM2，与主控 vision_link 任务按协议双向收发，统计丢帧、往返延迟、时钟漂移（T12-B） |
 | `soak.py` | 全系统浸泡测试：maix_sim 满频率收发 + nRF 只收遥测 + 命令行每秒只读查询 + 每分钟 `top`，结束时汇总 CPU、栈余量、复位、各类错误计数与链路速率（T15）；`--cli COM3 --data COM5 --radio COM6 --minutes 30` |
-| `nrf_term.py` | nRF 遥测终端。普通监视和 `--all` 从打开串口起只接收。开发时显式使用 `--diag`、`--ping`、`--param-get` 等进行台架测试（T7、nrf-link.md §5）。 |
+| `nrf_term.py` | nRF 遥测终端。默认接收全部主动遥测，支持原始字节保存、显式预置路线启停。 |
 | `nrf_msg.py` | nRF 链路消息的打包解包（与固件 `protocol/nrf_msg.c` 同规格，共用金标准向量）；帧层用 `Code/Vision/link/maix_link.py` |
-| `nrf_diag.py` | 经 `nrf_term.py --port COM6 --diag mid` 读取六轴 IMU、8×8 点阵、双编码器和健康状态；`snapshot` 抓单张，`bench` 比较三档。命令与字段见[无线协议 §3.1](../../Docs/protocols/nrf-link.md)，满载实测见 [T7](../../Docs/tests/measurement-guide.md)。 |
-| `nrf_probe.py` | nRF 空中参数摸底实验：GT-24 逐个组合收发，找出 USB_24RF 没有公开的参数；`scan` 做 RPD 信道扫描（T7） |
+| `nrf_diag.py` | 被动接收流的去重、点阵重组及实时监视。字段见[无线协议](../../Docs/protocols/nrf-link.md)。 |
+| `nrf_probe.py` | 有线台架诊断。`tx` 经 COM3 让车端发测试串，PC 无线桥只收；`scan` 做 RPD 信道扫描（T7） |
 | `flash.py` | 一条命令：编译 → 进 Bootloader（`reboot boot`，失败时 DTR/RTS）→ 烧录 → Go → 读启动日志，见 `Code/Firmware/README.md` §7.1 |
+
+旧版主动诊断、动作和下载模拟位于 `tests/legacy_radio/`，仅由历史主机测试加载。正式脚本和无线 Link 的业务上行只有预置 START/STOP。
 
 电脑端测试：`.venv\Scripts\python -m pytest tests`。
 
@@ -47,52 +57,23 @@ pip install pyserial numpy matplotlib pyyaml pytest
 
 `.venv/` 已被 `.gitignore` 排除，不会提交到仓库。
 
-装车后只用无线观察 HWT101：在仓库根目录运行
-`.\Code\Tools\.venv\Scripts\python.exe Code/Tools/nrf_term.py --port COM6 --seconds 60`。
-默认模式不发送命令；每秒显示当前航向角和 Z 轴角速度。使用电脑实际识别到的无线 COM 号，无需主控 USB。
+## 无线监视与保存
 
-查看整车器件，在仓库根目录运行：
+在本目录激活虚拟环境后执行。USB 无线桥使用 `nrf_term.py`；通用串口命令行用于主控有线口。普通监视持续到 Ctrl+C，`--seconds` 可限制时间。指定 `--save` 时新建文件，原样保存无线桥交付的串口字节，已有文件会报错。
 
 ```powershell
-.\Code\Tools\.venv\Scripts\python.exe Code/Tools/nrf_term.py --port COM6 --all
+python nrf_term.py --port COM6
+python nrf_term.py --port COM6 --seconds 60 --save field-session.bin
 ```
 
-赛前运行一次即可。无需选择模式或追加 `--passive`：等待 KEY0、启动、暂时收不到状态以及恢复期间均不发上行。未指定时长就持续到赛后 Ctrl+C；`--seconds` 从开始监听计时，不是从按键计时。视图只显示主控自主广播的通道，过期样本不当实时值。需要启动前主动采集时，另行显式使用 `--diag mid` 或台架计划，不用于比赛。转速按相邻编码器样本与标称 64000 计数/输出轴圈估算。
+终端显示三路 DTS、主控状态、路线阶段、结束原因、待归档轮号和 TF 写入状态、航向、8×8 点阵、双编码器、IMU 和健康。未收齐的点阵不会与下一张拼接。断链后会标明数据过期并继续监听。
 
-调试模式下使用 `--wheels LEFT RIGHT MS`。左右履带的占空比分别为 −300 至 +300‰，正值向前、负值向后，时限为 1–65535 ms。例：`--wheels 100 100 3000` 使双履带前进 3 秒，`--wheels 0 -80 500` 使右履带单独后退半秒。`--jog DUTY MS` 等效于两侧使用相同占空比。`--wheels 0 0 0` 立即请求停车。
-
-电脑先查实主控支持双履带协议，再单次发送启动命令，每 150 ms 用原动作序号保活。主控按指令时限或 500 ms 失联时限先到者停车。保活和诊断续租每次等待确认 55 ms，允许使用同一序号补发两次，整个确认窗口至多 220 ms。已确认的保活覆盖剩余动作时长后，终端结束保活。启动或保活最终未确认时，终端列出超时或拒绝原因并监听停车。诊断租约从发送前保守计时；现有 3 秒租约已覆盖动作和 1 秒收尾时不额外续租，长动作仍提前续租。未装点阵时加 `--streams enc` 单独验收双轮。
-
-验收输出包含右 A、左 B 的计数序列、按电脑收到时刻分组的完整点阵，以及停稳判定。请求驱动的履带须沿预期方向移动至少 64 计数（标称输出轴一圈的 0.1%），未驱动侧的整个采样过程须保持在此阈值以内。停车后的三个连续双轮样本须相同。选择点阵时，检查指令窗口内及结束后均有完整帧。履带对地位移还需现场观察。
-
-多步骤测试在电脑上编排。例如把以下内容保存为 UTF-8 的 `bench.json`，从项目根目录运行 `.\Code\Tools\.venv\Scripts\python.exe Code/Tools/nrf_term.py --port COM6 --plan bench.json`。程序打开串口前校验整份文件。每个动作均采集并验收双轮和点阵，某一步失败会终止后面的动作。
-
-```json
-[
-  {"monitor_s": 2},
-  {"wheels": [100, 100, 3000]},
-  {"monitor_s": 2}
-]
-```
-
-数组中的两轮值按左、右排列。可用 `[-80,-80,1000]` 测后退，用 `[-80,80,1000]` 测转向，用 `[80,0,1000]` 测单侧；时间均为毫秒。调整步骤顺序、占空比或时长只需编辑电脑上的 JSON。
-
-### 跑偏观测：同时记录六轴、航向与双轮
-
-在仓库根目录执行以下命令，静置采集 5 秒。输出带单位、主控样本时标和电脑接收相对时间，可在 PowerShell 命令末尾加 `> stationary.txt` 保存。四个可选通道为 `imu`（BMI323）、`hwt101`（航向和 Z 角速度）、`enc`（双轮原始计数）、`tof`（完整点阵）。
+## 显式操作当前固件内路线
 
 ```powershell
-.\Code\Tools\.venv\Scripts\python.exe Code/Tools/nrf_term.py --port COM6 --capture 5 --streams enc,imu,hwt101
+python nrf_term.py --port COM6 --start --run-id 0x70000001
+python nrf_term.py --port COM6 --stop-run 0x70000001
+python nrf_term.py --port COM6 --stop
 ```
 
-以下为**会驱动履带**的调试计划。确认场地和供电后才运行。每个运动步骤必须选择 `enc`；其余通道按测试需要选择。未写 `streams` 的旧运动计划继续采集编码器和点阵。
-
-```json
-[
-  {"capture_s": 5, "streams": ["imu", "hwt101", "enc"]},
-  {"wheels": [100, 100, 3000], "streams": ["enc", "imu", "hwt101", "tof"]},
-  {"capture_s": 3, "streams": ["imu", "hwt101", "enc"]}
-]
-```
-
-比较跑偏时要对齐时间窗口。运动摘要的 `delta(A,B)` 和 `yaw_delta_deg` 都从起步前基线算到停车收尾。如果只比较驱动期间，用 `drive_yaw_delta_deg`，并从编码器逐样本输出中取同一 `rx_ms` 窗口内的增量。右轮 A 向前计数增加，左轮 B 向前计数减少，因此直行时比较两侧增量的绝对值。BMI323 的角速度按传感器自身轴向给出，使用前先用已知方向的小角度转动核对其 Z 轴与 HWT101 的符号。横向偏移距离需用地面标记或独立位置测量。
+START 可省略轮号，默认采用当前 Unix 秒并在发送前打印。再次确认同一次启动时沿用原轮号。无参 STOP 停止当前轮。收到受理回执后，可重新打开普通监视查看预检、实际运行、结束原因及待归档轮号。历史 64 B v1 车内记录仍可用 `--decode-run FILE.bin` 离线转换。无线保存的数据是实时下行字节，车内原始记录由 COM3 归档。字段与发送预算见 [无线协议](../../Docs/protocols/nrf-link.md)。

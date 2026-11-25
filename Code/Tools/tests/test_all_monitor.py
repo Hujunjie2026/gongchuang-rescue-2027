@@ -1,6 +1,7 @@
 """全器件监视只读边界：实物缺席、比赛禁止上行与断链，见 nrf-link.md。"""
 import pytest
 import time
+from pathlib import Path
 from test_nrf_diag import Board
 import nrf_diag as diag
 import nrf_msg as nm
@@ -12,8 +13,7 @@ def test_debug_missing_imu_still_shows_encoders(monkeypatch: pytest.MonkeyPatch)
     board = Board()
     monkeypatch.setattr(diag, "time", board)
     assert diag.run_all(board, 2)
-    assert board.calls == [(nm.PARAM_GET, 240), (nm.DIAG_SUB, 15, 2),
-                           (nm.DIAG_SUB, 15, 2), (nm.DIAG_SUB, 0, 0)]
+    assert not board.calls
 
 
 def test_match_only_listens(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -48,7 +48,7 @@ def test_match_transition_keeps_receiving_without_renew_or_stop(monkeypatch: pyt
     monkeypatch.setattr(diag, "time", board)
     monitor = diag.listen_all if passive else diag.run_all
     assert monitor(board, 2)
-    assert board.calls == ([] if passive else [(nm.PARAM_GET, 240), (nm.DIAG_SUB, 15, 2)])
+    assert not board.calls
 
 
 def test_mode_change_discards_partial_grid_and_old_samples() -> None:
@@ -66,8 +66,9 @@ def test_mode_change_discards_partial_grid_and_old_samples() -> None:
     assert d.previous_encoder is None and nm.TLM_HWT101 not in d.latest
 
 
-@pytest.mark.parametrize("extra", [[], ["--passive"]])
-def test_passive_radio_receives_state_and_never_writes_bytes(monkeypatch: pytest.MonkeyPatch, extra: list[str]) -> None:
+@pytest.mark.parametrize("extra", [[], ["--all"], ["--all", "--passive"]])
+def test_passive_radio_receives_state_and_never_writes_bytes(monkeypatch: pytest.MonkeyPatch, extra: list[str],
+                                                             tmp_path: Path) -> None:
     """在真实帧解析边界验证从调试转比赛的全被动模式不调用串口 write。"""
     class Radio:
         """每 10 ms 输入一个合法状态帧；记录所有尝试写出的字节。"""
@@ -75,12 +76,17 @@ def test_passive_radio_receives_state_and_never_writes_bytes(monkeypatch: pytest
         def __init__(self) -> None:
             self.idx = 0
             self.writes: list[bytes] = []
+            self.stream = bytearray()
         def read(self, size: int) -> bytes:
             """先产生调试状态，再产生比赛状态。"""
             time.sleep(.01)
             self.idx += 1
             payload = nm.pack(nm.TLM_STATE, self.idx * 10, int(self.idx >= 5), *([0] * 8))
-            return encode_frame(nm.TLM_STATE, self.idx % 256, payload)
+            data = encode_frame(nm.TLM_STATE, self.idx % 256, payload)
+            data += encode_frame(nm.TLM_ROUTE, self.idx % 256,
+                                 nm.pack(nm.TLM_ROUTE, self.idx, 17, 17, 4, 3, 2, 1, 6))
+            self.stream.extend(data)
+            return data
         def write(self, data: bytes) -> None:
             """记录上行，任何一条都应导致本测试不通过。"""
             self.writes.append(data)
@@ -89,9 +95,11 @@ def test_passive_radio_receives_state_and_never_writes_bytes(monkeypatch: pytest
     import sys
     monkeypatch.setattr(radio, "close", lambda: None, raising=False)
     monkeypatch.setattr(nrf_term, "open_port", lambda *_: radio)
-    monkeypatch.setattr(sys, "argv", ["nrf_term", "--port", "unused", "--all", "--seconds", ".25", *extra])
+    monkeypatch.setattr(sys, "argv", ["nrf_term", "--port", "unused", "--seconds", ".25",
+                                     "--save", str(tmp_path / "radio.bin"), *extra])
     nrf_term.main()
     assert radio.idx >= 5 and not radio.writes
+    assert (tmp_path / "radio.bin").read_bytes() == radio.stream
 
 
 def test_listener_recovers_without_pc_intervention(monkeypatch: pytest.MonkeyPatch,
@@ -137,21 +145,8 @@ def test_no_fresh_state_means_no_commands(monkeypatch: pytest.MonkeyPatch) -> No
     assert not board.calls
 
 
-def test_unsupported_capability_does_not_start_lease(monkeypatch: pytest.MonkeyPatch) -> None:
-    """能力版本不兼容应失败，不发送订阅或假称采集成功。"""
-    board = Board()
-    def unsupported(mid: int, pid: int) -> tuple[bool, int, tuple[int, ...]]:
-        """手工构造板端未知参数应答。"""
-        board.calls.append((mid, pid))
-        return True, 1, (1, pid, 1, 0)
-    monkeypatch.setattr(board, "send_cmd", unsupported)
-    monkeypatch.setattr(diag, "time", board)
-    assert not diag.run_all(board, 1)
-    assert board.calls == [(nm.PARAM_GET, 240)]
-
-
-def test_subscription_ack_without_any_diagnostics_is_not_success(monkeypatch: pytest.MonkeyPatch) -> None:
-    """上行 ACK 和状态广播都正常但未收到任何诊断字段，仍必须报告读取失败。"""
+def test_monitor_accepts_state_without_querying_missing_sensors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """外设缺失时持续监视主控，不能向车辆探测或订阅。"""
     board = Board()
     def state_only(seconds: float) -> None:
         """只返回调试状态，模拟诊断报文丢失。"""
@@ -161,5 +156,30 @@ def test_subscription_ack_without_any_diagnostics_is_not_success(monkeypatch: py
         board.diagnostics.feed(nm.TLM_STATE, state, board.clock)
     monkeypatch.setattr(board, "sleep", state_only)
     monkeypatch.setattr(diag, "time", board)
-    assert not diag.run_all(board, 1)
-    assert board.calls[-1] == (nm.DIAG_SUB, 0, 0)
+    assert diag.run_all(board, 1)
+    assert not board.calls
+
+def test_route_stage_reason_and_expiry() -> None:
+    """轮号、结束原因和曾经运行的证据独立于 START 回执；过期快照不能维持运行显示。"""
+    from device_view import render_devices
+    data = diag.Diagnostics()
+    for phase, reason, flags, expected in ((2, 0, 0, "预检中"), (3, 0, 1, "运行中"),
+                                            (4, 2, 3, "STOP"), (4, 4, 2, "预检失败")):
+        stamp = data.fresh[nm.TLM_ROUTE] + 1
+        data.feed(nm.TLM_ROUTE, (stamp, 93, 93 if phase == 4 else 0, phase, reason, flags, 2 if phase == 4 else 0, 1), 0.)
+        line = next(x for x in render_devices(data, 0.) if x.startswith("路线"))
+        assert expected in line and "run_id=0x0000005d" in line
+        if phase == 4:
+            assert "待归档轮号=0x5d" in line and "归档标志=存满" in line
+    assert "路线 stale" in render_devices(data, 2.0)
+
+@pytest.mark.parametrize("media,label", [(0, "尚未探测"), (1, "无卡"), (2, "有卡就绪"),
+                                          (3, "写入中"), (4, "已满"), (5, "写入错误"), (6, "已停止"),
+                                          (7, "禁写"), (8, "卡内已有待取档"), (9, "写队列背压")])
+def test_live_motion_independent_of_tf(media: int, label: str) -> None:
+    """在相同运行阶段回放不同 TF 状态，PC 同时显示两项。"""
+    from device_view import render_devices
+    data = diag.Diagnostics()
+    data.feed(nm.TLM_ROUTE, (10, 8, 0, 3, 0, 1, 0, media), 0.0)
+    line = next(x for x in render_devices(data, 0.0) if x.startswith("路线"))
+    assert "运行中" in line and f"TF={label}" in line

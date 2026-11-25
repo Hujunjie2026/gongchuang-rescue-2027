@@ -56,7 +56,7 @@ static int32_t div_round(int64_t num, int64_t den)
 
 int32_t bmi323_acc_mg(int16_t raw, uint8_t range_code)
 {
-    // 量程代码越界按最大量程算，宁可读数偏小也不放大
+    // 量程代码越界沿用接口约定的 ±16 g；正常采集路径已校验并回读量程。
     int32_t g = acc_range_g[range_code <= BMI323_ACC_RANGE_MAX ? range_code : BMI323_ACC_RANGE_MAX];
     // mg = raw × g × 1000 / 32768；乘积最大 32768 × 16000 ≈ 5.2e8，用 64 位保险
     return div_round((int64_t)raw * g * 1000, BMI323_HALF_SCALE);

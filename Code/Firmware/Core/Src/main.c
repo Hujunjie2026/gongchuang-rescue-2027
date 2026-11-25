@@ -114,6 +114,8 @@ int main(void)
   MX_I2C2_Init();
   MX_TIM9_Init();
   MX_IWDG_Init();
+  MX_UART4_Init();
+  MX_USART6_UART_Init();
   /* USER CODE BEGIN 2 */
   // 外设初始化完立刻启动 TIM2 微秒时间戳，让它从尽量接近上电的时刻开始计时（bsp/time_us.h）
   time_init();
@@ -164,7 +166,7 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.PLL.PLLM = 4;
   RCC_OscInitStruct.PLL.PLLN = 168;
   RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
-  RCC_OscInitStruct.PLL.PLLQ = 4;
+  RCC_OscInitStruct.PLL.PLLQ = 7;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
     Error_Handler();

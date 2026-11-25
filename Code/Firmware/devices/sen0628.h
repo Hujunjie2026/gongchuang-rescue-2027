@@ -21,7 +21,7 @@
  * @brief 设置 8×8 测距模式并等应答（不包含之后的 SEN0628_MODE_SETTLE_MS 等待，由调用方安排）。
  * @return I2C_BUS_OK = 设备回「成功」；回「失败」或包错返回 I2C_BUS_ERR；超时 I2C_BUS_TIMEOUT
  *
- * 阻塞到应答（RP2040 一般几十 ms 内回，最长等 SEN0628_RESP_TIMEOUT_MS）。只能在任务里调用。
+ * 状态轮询使用 SEN0628_MODE_TIMEOUT_MS 的预算。只能在任务里调用。
  */
 i2c_bus_result_t sen0628_set_8x8(void);
 
@@ -30,8 +30,8 @@ i2c_bus_result_t sen0628_set_8x8(void);
  * @param mm 输出 64 个距离（mm），行优先：mm[行 × 8 + 列]
  * @return I2C_BUS_OK；应答长度不是 128 字节、回「失败」或包错返回 I2C_BUS_ERR；等不到应答 I2C_BUS_TIMEOUT
  *
- * 发 ALLData → 轮询状态字节直到不是 0xFF → 读命令码和长度 → 按 32 字节分块读 128 字节。
- * 128 字节在 I²C2 的 100 kHz 下约 13 ms，加上等 RP2040 准备新帧的时间（实测共 20–70 ms，T13-B）。只能在任务里调用。
+ * 发 ALLData 后轮询到成功或失败状态，再核对头、分块读载荷；仅完整 128 字节的成功帧写入 mm。
+ * 100 kHz 历史窗口成功读取耗时最大为 29.967 ms（project-status.md §7）。只能在任务里调用。
  */
 i2c_bus_result_t sen0628_read_8x8(uint16_t mm[SEN0628_ZONES_8X8]);
 

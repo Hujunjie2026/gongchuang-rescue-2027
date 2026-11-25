@@ -7,10 +7,13 @@
 #include <inttypes.h>
 
 #include "cmsis_os.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include "iwdg.h"
 #include "log.h"
 #include "main.h"
 #include "motor.h"
+#include "route_test.h"
 #include "sysboot.h"
 #include "telemetry.h"
 #include "time_us.h"
@@ -34,6 +37,26 @@ static volatile uint64_t match_start_us;
 /** 任务存活监视（各任务写自己的报到时刻，safety 任务读） */
 static wdg_monitor_t wdg;
 
+// 恢复视觉链路或打印时可能等互斥锁，独立的一次性任务避免阻塞 KEY1 的 1 ms 采样。
+static StaticTask_t match_notice_cb;
+static StackType_t match_notice_stack[512];
+static osThreadId_t match_notice_thread;
+static const osThreadAttr_t match_notice_attr = {
+    .name = "match_notice", .priority = osPriorityLow, .stack_mem = match_notice_stack,
+    .stack_size = sizeof match_notice_stack, .cb_mem = &match_notice_cb, .cb_size = sizeof match_notice_cb,
+};
+
+/** @brief 首次 KEY0 锁存后恢复链路并打印通知。unused 无单位、未使用；独立任务只执行一次。 */
+static void match_notice(void *unused)
+{
+    (void)unused;
+    (void)osThreadFlagsWait(1u, osFlagsWaitAny, osWaitForever);
+    vision_link_enable(true);
+    (void)telemetry_enable(true);
+    log_printf("[safety] MATCH mode (KEY0); manual drive locked until reset\r\n");
+    osThreadExit();
+}
+
 static const osThreadAttr_t safety_attr = {
     .name = "safety",
     .stack_size = SAFETY_STACK_BYTES,
@@ -54,11 +77,8 @@ static void on_enter_match(void)
 
     // 人工指令不能延续到比赛中：停掉调试时下发的 motor 定时运行，并让驱动层从此拒绝人工指令
     motor_lock_manual();
-    // 台架上可能关过 MaixCAM2 链路和 nRF 链路，比赛必须打开（遥测是比赛中唯一允许的输出）
-    vision_link_enable(true);
-    (void)telemetry_enable(true);
-
-    log_printf("[safety] MATCH mode (KEY0); manual commands are now rejected until reset\r\n");
+    route_test_key_start(); // 入队只留本地预置 START；已运行的路线保持原时钟和所有权。
+    (void)osThreadFlagsSet(match_notice_thread, 1u); // 保留首次入赛通知，按键任务不等日志或链路。
 }
 
 /**
@@ -100,6 +120,7 @@ static void safety_task(void *argument)
 {
     (void)argument;
     match_lock_init(&lock);
+    (void)match_lock_stop_sample(&lock, true); // 开机先确认 KEY1 稳定释放才开放启动。
     uint32_t next_tick = osKernelGetTickCount();
     uint32_t next_wdg = next_tick;
 
@@ -109,13 +130,21 @@ static void safety_task(void *argument)
         next_tick += SAFETY_PERIOD_MS;
         osDelayUntil(next_tick);
 
-        // KEY0 按下接 GND、开内部上拉（pinmap.md），所以低电平 = 按下
+        // 原理图第 1 页：K1 接 PB8/GND；同拍先处理停止，再判断启动。
+        bool was_held = lock.stop_held;
+        bool held = match_lock_stop_sample(&lock, HAL_GPIO_ReadPin(KEY1_GPIO_Port, KEY1_Pin) == GPIO_PIN_RESET);
+        if (held != was_held)
+            route_test_key_stop(held);
+        // K0 接 PB9/GND，稳定松手时启动。
         bool pressed = HAL_GPIO_ReadPin(KEY0_GPIO_Port, KEY0_Pin) == GPIO_PIN_RESET;
-        bool entered = match_lock_key_sample(&lock, pressed);
+        bool start = match_lock_key_sample(&lock, pressed);
+        bool entered = start && published_mode != MODE_MATCH;
         if (entered)
         {
             on_enter_match();
         }
+        else if (start)
+            route_test_key_start(); // 已锁存时的独立按放不重设比赛时钟。
 
         // 看门狗：每 WDG_FEED_PERIOD_MS 检查一次
         uint32_t now = osKernelGetTickCount();
@@ -125,20 +154,18 @@ static void safety_task(void *argument)
             wdg_service(now);
         }
 
-        // on_enter_match 会等日志锁和链路锁，可能耽误几个节拍；osDelayUntil 对已过去的时刻立即返回，
-        // 不重新对齐的话接下来会连跑几轮不让出 CPU。所以从当前时刻重新排程
-        if (entered)
-        {
-            next_tick = osKernelGetTickCount();
-        }
+        // 漏拍时从实时时刻继续消抖，禁止同一个 GPIO 电平用连续补采凑满阈值。
+        next_tick = osKernelGetTickCount();
     }
 }
 
 void safety_start(void)
 {
+    route_test_key_stop(true); // 首次采样前也禁止无线 START 越过实体停止键。
     // 先初始化监视状态（带上电宽限），再建任务：别的任务一开始报到，写的就是已初始化的表
     wdg_init(&wdg, osKernelGetTickCount());
-    if (osThreadNew(safety_task, NULL, &safety_attr) == NULL)
+    match_notice_thread = osThreadNew(match_notice, NULL, &match_notice_attr);
+    if (match_notice_thread == NULL || osThreadNew(safety_task, NULL, &safety_attr) == NULL)
     {
         Error_Handler();
     }

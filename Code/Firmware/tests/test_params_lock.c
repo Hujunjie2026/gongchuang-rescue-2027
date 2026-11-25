@@ -16,6 +16,8 @@ static match_lock_t key;
 static bool held, pending, start_at_acquire, start_at_read, start_after_check;
 static unsigned deferred, reads, erases;
 static int32_t gain_at_start;
+static bool route_owns_motor;
+bool motor_route_owned(void) { return route_owns_motor; }
 static uint8_t sectors[2][PARAM_BLOB_MAX_LEN];
 
 /** @brief 投递按键完整的消抖采样；记录进入比赛瞬间可见的参数值。 */
@@ -185,6 +187,17 @@ static void test_failed_boot_is_one_shot(void)
 }
 
 /** @brief 运行真实参数提交路径的主机回归测试。 */
+/** @brief 路线已经持有电机时，不开始最长 400 ms 的参数扇区擦除。 */
+static void test_route_excludes_erase(void)
+{
+    route_owns_motor = true;
+    TEST_ASSERT_FALSE(params_save());
+    TEST_ASSERT_EQUAL_UINT(0, erases);
+    params_wait_store_idle();
+    TEST_ASSERT_FALSE(held);
+    route_owns_motor = false;
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -194,5 +207,6 @@ int main(void)
     RUN_TEST(test_key_while_waiting_for_mutex);
     RUN_TEST(test_set_commits_before_key);
     RUN_TEST(test_failed_boot_is_one_shot);
+    RUN_TEST(test_route_excludes_erase);
     return UNITY_END();
 }

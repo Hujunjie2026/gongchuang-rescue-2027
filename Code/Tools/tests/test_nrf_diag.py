@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import sys
 import threading
-from queue import Empty, Queue
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import nrf_diag as diag
+from legacy_radio import nrf_diag as diag
 import nrf_msg as nm
 from nrf_diag import RowReceiver
 
@@ -62,7 +61,7 @@ def test_reset_discards_partial_and_duplicate_imu_is_not_a_new_sample() -> None:
 
 def test_lost_capability_reply_is_not_reported_as_legacy_firmware() -> None:
     """相同的无应答在比赛模式是预期行为，在调试模式是链路/能力未确认。"""
-    from nrf_diag import capability_issue
+    from legacy_radio.nrf_diag import capability_issue
 
     assert capability_issue(1, None) == "match mode"
     assert capability_issue(0, None) == "no capability reply; link or firmware unconfirmed"
@@ -184,45 +183,11 @@ def test_bench_reports_delivery_even_after_failed_renewal(board: Board, monkeypa
     assert "profile=low diag_cmd sent=3 confirmed=2 first_try_ok=1 attempts_total=10 failed=1" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("cmd,fields", [(nm.DIAG_SUB, (2, 4)), (nm.PARAM_GET, (0xF0,))])
-def test_wrong_referenced_command_or_parameter_cannot_confirm(cmd: int, fields: tuple[int, ...]) -> None:
-    """真实帧与后台解析器：同序号、错误命令/参数号不算确认；第二次发送匹配后才返回成功。"""
-    from nrf_term import FrameRx, Link, encode_frame
-
-    class Radio:
-        """仅为本次收发提供字节通道：第一次回同序号的错误引用，第二次回正确引用。"""
-
-        in_waiting = 0
-
-        def __init__(self) -> None:
-            """队列模拟串口驱动的读超时；无需硬件或等待整个命令重试窗口。"""
-            self.inbound: Queue[bytes] = Queue()
-            self.calls = 0
-
-        def read(self, size: int) -> bytes:
-            """向后台交付已经编码的应答帧；短暂超时使 Link.close 能结束循环。"""
-            try:
-                return self.inbound.get(timeout=0.01)
-            except Empty:
-                return b""
-
-        def write(self, wire: bytes) -> None:
-            """验证 PC 发出的命令并以相应序号构造应答。"""
-            def respond(mid: int, seq: int, payload: bytes) -> None:
-                """修改首个应答的引用域，CRC、类型与命令序号仍合法。"""
-                cmd_seq = nm.unpack(mid, payload)[0]
-                self.calls += 1
-                ref = (mid if mid == nm.DIAG_SUB else fields[0]) + int(self.calls == 1)
-                reply = (cmd_seq, ref, 0) if mid == nm.DIAG_SUB else (cmd_seq, ref, 0, 4)
-                ack_id = nm.REPLY_OF[mid]
-                self.inbound.put(encode_frame(ack_id, seq, nm.pack(ack_id, *reply)))
-
-            FrameRx().feed(wire, respond)
-
-    radio = Radio()
-    link = Link(radio)
-    try:
-        success, attempts, _ = link.send_cmd(cmd, *fields)
-        assert success and attempts == radio.calls == 2
-    finally:
-        link.close()
+@pytest.mark.parametrize("args", [["--diag", "mid"], ["--ping", "1"], ["--param-get", "1"]])
+def test_wireless_rejects_legacy_diagnostics(args: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """原有订阅、PING、参数读取都不能建立无线连接。"""
+    import nrf_term
+    monkeypatch.setattr(sys, "argv", ["term", "--port", "unused", *args])
+    monkeypatch.setattr(nrf_term, "open_port", lambda *_: pytest.fail("unexpected port open"))
+    with pytest.raises(SystemExit):
+        nrf_term.main()

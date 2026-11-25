@@ -5,6 +5,7 @@
  * Flash 布局：W25Q16 最后两个 4 KB 扇区，A = 0x1FE000、B = 0x1FF000（其余空间留给以后的标定数据和日志）。
  */
 #include "params.h"
+#include "motor.h"
 
 #include "FreeRTOS.h"
 #include "cmsis_os.h"
@@ -204,7 +205,7 @@ bool params_save(void)
     uint32_t addr = (target == 0) ? PARAMS_SECTOR_A : PARAMS_SECTOR_B;
     size_t len = param_blob_encode(e, n, seq, buf, sizeof buf);
     // 写前再查比赛锁；已受理的双扇区事务正常收尾，不为擦写 Flash 延迟 KEY0。
-    bool ok = len > 0u && safety_mode() == MODE_DEBUG && w25q16_erase_sector(addr) &&
+    bool ok = len > 0u && safety_mode() == MODE_DEBUG && !motor_route_owned() && w25q16_erase_sector(addr) &&
               w25q16_program(addr, buf, len) && w25q16_read(addr, back, len);
     for (size_t i = 0; ok && i < len; i++)
     {
@@ -217,6 +218,13 @@ bool params_save(void)
     }
     osMutexRelease(lock);
     return ok;
+}
+
+void params_wait_store_idle(void)
+{
+    // save 自受理至擦写及读回结束持同一把锁；之后的 save 会看到已领取的路线电机。
+    osMutexAcquire(lock, osWaitForever);
+    osMutexRelease(lock);
 }
 
 bool params_get(uint16_t id, int32_t *value)

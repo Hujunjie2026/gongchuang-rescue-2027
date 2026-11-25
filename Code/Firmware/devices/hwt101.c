@@ -3,6 +3,8 @@
  * @brief HWT101 串口驱动的实现，接口说明与依据见 hwt101.h。
  */
 #include "hwt101.h"
+#include "sample_log.h"
+#include "time_us.h"
 
 #include <string.h>
 
@@ -59,7 +61,9 @@ static uint32_t cur_baud = HWT101_BAUD_A;
  */
 static void on_frame(const hwt101_frame_t *f, void *ctx)
 {
-    (void)ctx;
+    // 真实串口解帧时 buf 仍是完整且已校验的 11 字节；合成环回不进入档案。
+    if (ctx && (f->type == HWT101_TYPE_GYRO || f->type == HWT101_TYPE_ANGLE))
+        sample_log_capture(SAMPLE_HWT, time_us(), parser.buf, HWT101_FRAME_LEN);
     frame_count++;
     // 分开记录最后收到每种有效帧的时间；单边续报不能让另一种数据保鲜。
     if (hwt101_decode_gyro(f, &last_gyro))
@@ -92,7 +96,7 @@ static bool set_baud(uint32_t baud)
 }
 
 /** @brief 探测或合成帧环回期间独占 USART3；最多等待 timeout_ms 毫秒，仅返回好帧数。 */
-static uint32_t poll_exclusive(uint32_t timeout_ms)
+static uint32_t poll_exclusive(uint32_t timeout_ms, bool physical)
 {
     uint8_t buf[HWT101_RX_CHUNK];
     uint32_t before = parser.stats.frames;
@@ -108,7 +112,7 @@ static uint32_t poll_exclusive(uint32_t timeout_ms)
             break;
         }
         size_t n = uart_rx_read(UART_PORT_3, buf, sizeof buf, timeout_ms - used);
-        hwt101_feed(&parser, buf, n, on_frame, NULL);
+        hwt101_feed(&parser, buf, n, on_frame, physical ? &parser : NULL);
     }
     return parser.stats.frames - before;
 }
@@ -149,7 +153,7 @@ static void worker(void *argument)
                 {
                     break;
                 }
-                hwt101_feed(&parser, buf, n, on_frame, NULL);
+                hwt101_feed(&parser, buf, n, on_frame, &parser);
                 total += n;
             }
             osMutexRelease(owner);
@@ -200,7 +204,7 @@ bool hwt101_loopback_begin(void)
     uint8_t b;
     if (uart_rx_read(UART_PORT_3, &b, 1u, HWT101_DETECT_MS) != 0u)
     {
-        hwt101_feed(&parser, &b, 1u, on_frame, NULL);
+        hwt101_feed(&parser, &b, 1u, on_frame, &parser);
         osMutexRelease(owner);
         return false;
     }
@@ -286,7 +290,7 @@ bool hwt101_detect_baud(uint32_t *baud)
     // 依次试：先规格书的 115200，再寄存器表的 9600
     for (int i = 0; i < 2; i++)
     {
-        if (set_baud(cands[i]) && poll_exclusive(HWT101_DETECT_MS) >= HWT101_DETECT_MIN_FRAMES)
+        if (set_baud(cands[i]) && poll_exclusive(HWT101_DETECT_MS, true) >= HWT101_DETECT_MIN_FRAMES)
         {
             *baud = cands[i];
             return true;
@@ -411,7 +415,7 @@ static uint32_t loop_once(void)
         }
     }
     // 9600 下 66 字节约 70 ms，留 200 ms
-    return poll_exclusive(200u);
+    return poll_exclusive(200u, false);
 }
 
 bool hwt101_loopback_test(uint32_t *ok_115200, uint32_t *ok_9600)

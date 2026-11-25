@@ -22,6 +22,14 @@ from maix_link import encode_frame  # noqa: E402
 
 VECTORS = TOOLS.parent / "Firmware" / "protocol" / "vectors" / "nrf_msgs.txt"
 
+# 单轮协议的固定 22 字节向量：负相对航向的 STEP，以及非零轮号的 READ 回显。
+RUN_VECTORS = [
+    ("RUN_REQUEST", [2, 255, 0x12345678, 5, *bytes.fromhex("20032003a00f54f200000000")],
+     bytes.fromhex("02ff785634120500000020032003a00f54f200000000")),
+    ("RUN_RESPONSE", [4, 0, 0x12345678, 0, *range(15)],
+     bytes.fromhex("04007856341200000102030405060708090a0b0c0d0e")),
+]
+
 
 def test_hwt_monitor_distinguishes_current_stale_and_absent() -> None:
     """无数据、时效内的负航向/正角速度、停止更新三种情况必须可区分。"""
@@ -47,7 +55,7 @@ def load() -> list[tuple[str, list[int], bytes]]:
     return out
 
 
-@pytest.mark.parametrize("name,fields,payload", [v for v in load() if v[0] != "RADIO_PKT"])
+@pytest.mark.parametrize("name,fields,payload", [v for v in load() if v[0] != "RADIO_PKT"] + RUN_VECTORS)
 def test_pack_and_unpack_match_vector(name: str, fields: list[int], payload: bytes) -> None:
     """打包结果逐字节等于向量；解包取回同样的字段值。"""
     mid = nm.IDS[name]
@@ -56,10 +64,10 @@ def test_pack_and_unpack_match_vector(name: str, fields: list[int], payload: byt
 
 
 def test_vector_count() -> None:
-    """22 条消息覆盖所有编号，加 1 条整包；防止截断或重复掩盖测试缺失。"""
+    """既有共享向量和两种单轮消息一起覆盖所有编号，另外保留整包校验。"""
     v = load()
-    assert len(v) == 23
-    assert {name for name, _, _ in v[:-1]} == set(nm.IDS)
+    assert len(v) == 25
+    assert {name for name, _, _ in v[:-1] + RUN_VECTORS} == set(nm.IDS)
     assert v[-1][0] == "RADIO_PKT"
 
 

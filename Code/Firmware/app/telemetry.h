@@ -1,19 +1,7 @@
 /**
  * @file telemetry.h
- * @brief telemetry 任务：经 GT-24 与 PC 端 USB nRF 收发器通信——20 Hz 发遥测，应答 PING / PARAM_GET，
- *        比赛模式下丢弃一切控制与调参消息。模块前缀 telemetry_。
- *
- * 依据：Docs/plan/system-design.md §10（telemetry：20–50 Hz，优先级「低」）；
- * Docs/protocols/nrf-link.md（§2 实测空中参数、§3 消息、§4 参数表）；实测 Docs/tests/measurement-guide.md T7。
- * 消息编解码与把关的纯逻辑在 protocol/nrf_msg.h（电脑端有测试）；帧层复用 protocol/maix_link.h。
- *
- * 发送：TLM_STATE 20 Hz（v0.3 起电压并入 TLM_STATE，每 50 ms 一包）。TLM_POSE、TLM_SENSORS 等估计完成后再加。
- *       收到 PC 的带序号命令后静默 50 ms（不发遥测，只发应答），让 PC 的重发和后续命令不和遥测撞车（E 项）；
- *       一包遥测最多顺延 200 ms，PC 连续发命令时遥测也不断。
- * 接收：PING → PONG（任何模式）；带序号的命令（调试模式）每个序号只执行一次并应答，重复的只重发上次的应答：
- *       PARAM_GET → PARAM_VALUE；PARAM_SET → PARAM_VALUE「未实现」（写 W25Q16 待做）；
- *       CMD_* → CMD_ACK「未实现」（只计数、不接执行器）；
- *       比赛模式下除 PING 外全部丢弃并计数（nrf_msg_accept 统一把关），不应答。
+ * @brief GT-24 主动遥测与调试预置路线启停，消息和周期见 Docs/protocols/nrf-link.md。
+ * 开发与比赛共用启停白名单，遥测按预算发送。
  *
  * 链路打开时本任务一直持有射频所有权（nrf24_acquire）。命令行的 nrf 实验命令要先 telemetry_enable(false)
  * （`nrf off`），任务释放所有权之后它们才拿得到射频。
@@ -48,14 +36,9 @@ typedef struct
     uint32_t rx_pkts;       /**< 收到的无线包 */
     uint32_t rx_bad_pkt;    /**< 长度字节非法的无线包 */
     uint32_t rx_denied;     /**< 比赛模式下被丢弃的消息 */
-    uint32_t rx_unknown;    /**< 编号不对的消息 */
     uint32_t rx_bad_len;    /**< 长度不符的消息 */
-    uint32_t rx_ping;       /**< 应答的 PING */
-    uint32_t rx_param_get;  /**< 应答的 PARAM_GET */
-    uint32_t rx_param_set;  /**< 收到的 PARAM_SET（应答「未实现」） */
-    uint32_t rx_cmd;        /**< 收到的新点动/停车命令及旧版控制命令，无论执行成功与否 */
-    uint32_t rx_dup;        /**< 命中普通命令或最近非零点动的去重缓存，只回旧应答 */
-    uint32_t cmd_exec;      /**< 处理且应答的新命令数，含参数拒绝；显式停车每次单计 */
+    uint32_t rx_cmd;        /**< 收到的合法启停请求（含重传） */
+    uint32_t cmd_exec;      /**< 路线任务成功受理的请求计数，不含缓存回执 */
     uint8_t retries;        /**< 当前车端自动重发次数（ARC，0..15） */
     uint32_t tx_frames;     /**< 成功发出的帧（收到 ACK） */
     uint32_t tx_fail;       /**< 发送失败（重发用完或超时） */

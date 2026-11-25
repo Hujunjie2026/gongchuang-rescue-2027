@@ -2,8 +2,7 @@
  * @file uart_port.h
  * @brief 串口编号与 HAL 句柄的对应关系：uart_rx、uart_tx 共用，新增一个口只改这里和 uart_port.c。模块前缀 uart_port_。
  *
- * 依据：Docs/hardware/pinmap.md §2 的串口分配。UART4、USART6 还没有在 .ioc 里配置，
- * 它们的句柄按弱符号引用（uart_port.c），不存在时 uart_port_handle() 返回 NULL。
+ * 依据：Docs/hardware/pinmap.md §2 的串口分配。五个端口的句柄由 CubeMX 生成。
  */
 #ifndef UART_PORT_H
 #define UART_PORT_H
@@ -18,15 +17,15 @@ typedef enum
     UART_PORT_1 = 0, /**< USART1：PC 命令行（CH340） */
     UART_PORT_2,     /**< USART2：MaixCAM2 链路（MIXHUB 串口 A） */
     UART_PORT_3,     /**< USART3：HWT101 */
-    UART_PORT_4,     /**< UART4：DTS6012M 左（尚未在 .ioc 配置） */
-    UART_PORT_6,     /**< USART6：DTS6012M 右（尚未在 .ioc 配置） */
+    UART_PORT_4,     /**< UART4：DTS6012M 右 */
+    UART_PORT_6,     /**< USART6：DTS6012M 左 */
     UART_PORT_COUNT, /**< 串口个数，不是一个有效编号 */
 } uart_port_t;
 
 /**
  * @brief 取某个口的 HAL 句柄。
  * @param port 串口编号
- * @return 句柄；编号无效或该口没有在 .ioc 配置时返回 NULL
+ * @return 句柄；编号无效时返回 NULL
  *
  * 纯查表，可在任意上下文调用（包括中断）。
  */

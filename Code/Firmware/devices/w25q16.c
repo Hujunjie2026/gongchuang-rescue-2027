@@ -41,8 +41,18 @@
 
 /** W25Q16 的片选：F_CS = PB14，低电平选中（main.h 中由 CubeMX 生成的引脚宏） */
 static const spi1_dev_t w25q16_dev = {F_CS_GPIO_Port, F_CS_Pin};
+static osMutexId_t flash_lock;
+static const osMutexAttr_t flash_lock_attr = {.name = "w25q16", .attr_bits = osMutexPrioInherit};
 
-bool w25q16_read_jedec_id(uint8_t id[W25Q16_JEDEC_ID_LEN])
+void w25q16_create_lock(void)
+{
+    flash_lock = osMutexNew(&flash_lock_attr);
+    if (flash_lock == NULL)
+        Error_Handler();
+}
+
+/** @brief 在持有芯片锁时读 JEDEC ID；id 接收三个字节，失败返回 false。 */
+static bool read_id_locked(uint8_t id[W25Q16_JEDEC_ID_LEN])
 {
     // 一次事务 4 字节：发 0x9F 后再送 3 个空字节，芯片在这 3 个字节期间依次移出 ID
     uint8_t tx[1 + W25Q16_JEDEC_ID_LEN] = {W25Q16_CMD_JEDEC_ID, 0x00, 0x00, 0x00};
@@ -138,7 +148,8 @@ static void cmd_addr(uint8_t cmd, uint32_t addr, uint8_t out[4])
     out[3] = (uint8_t)addr;         // A7..A0
 }
 
-bool w25q16_read(uint32_t addr, uint8_t *buf, size_t n)
+/** @brief 持有设备锁后分段读 n 字节；地址与长度范围同 w25q16_read。 */
+static bool read_locked(uint32_t addr, uint8_t *buf, size_t n)
 {
     if (addr >= W25Q16_SIZE || n > W25Q16_SIZE - addr)
     {
@@ -166,7 +177,8 @@ bool w25q16_read(uint32_t addr, uint8_t *buf, size_t n)
     return true;
 }
 
-bool w25q16_erase_sector(uint32_t addr)
+/** @brief 持有设备锁后擦除 addr 所在 4 KiB 扇区，等待期间 SPI1 仍可用于 nRF。 */
+static bool erase_locked(uint32_t addr)
 {
     if (addr >= W25Q16_SIZE)
     {
@@ -179,7 +191,8 @@ bool w25q16_erase_sector(uint32_t addr)
            wait_ready(W25Q16_ERASE_TIMEOUT_MS, W25Q16_ERASE_POLL_MS);
 }
 
-bool w25q16_program(uint32_t addr, const uint8_t *data, size_t n)
+/** @brief 持有芯片锁后从 addr 分段写 n 字节，覆盖每一段的写使能、编程和等待。 */
+static bool program_locked(uint32_t addr, const uint8_t *data, size_t n)
 {
     if (addr >= W25Q16_SIZE || n > W25Q16_SIZE - addr)
     {
@@ -201,7 +214,7 @@ bool w25q16_program(uint32_t addr, const uint8_t *data, size_t n)
             tx[4u + i] = data[i];
         }
         if (!write_enable() || !spi1_xfer(&w25q16_dev, tx, NULL, 4u + k) ||
-            !wait_ready(W25Q16_PROG_TIMEOUT_MS, 0u))
+            !wait_ready(W25Q16_PROG_TIMEOUT_MS, 1u)) /* 忙时让出一个 1 ms tick。 */
         {
             return false;
         }
@@ -210,4 +223,53 @@ bool w25q16_program(uint32_t addr, const uint8_t *data, size_t n)
         n -= k;
     }
     return true;
+}
+
+/** @brief 任务独占 Flash 芯片并等其空闲；覆盖 MCU 单独复位、上次操作未结束的情形。
+ * @return true 时调用者须释放设备锁。此处及 BUSY 等待期间不持有 SPI1 总线锁。
+ */
+static bool acquire_ready(void)
+{
+    if (osMutexAcquire(flash_lock, osWaitForever) != osOK)
+        return false;
+    if (wait_ready(W25Q16_ERASE_TIMEOUT_MS, W25Q16_ERASE_POLL_MS))
+        return true;
+    osMutexRelease(flash_lock);
+    return false;
+}
+
+bool w25q16_read_jedec_id(uint8_t id[W25Q16_JEDEC_ID_LEN])
+{
+    if (!acquire_ready())
+        return false;
+    bool ok = read_id_locked(id);
+    osMutexRelease(flash_lock);
+    return ok;
+}
+
+bool w25q16_read(uint32_t addr, uint8_t *buf, size_t n)
+{
+    if (!acquire_ready())
+        return false;
+    bool ok = read_locked(addr, buf, n);
+    osMutexRelease(flash_lock);
+    return ok;
+}
+
+bool w25q16_program(uint32_t addr, const uint8_t *data, size_t n)
+{
+    if (!acquire_ready())
+        return false;
+    bool ok = program_locked(addr, data, n);
+    osMutexRelease(flash_lock);
+    return ok;
+}
+
+bool w25q16_erase_sector(uint32_t addr)
+{
+    if (!acquire_ready())
+        return false;
+    bool ok = erase_locked(addr);
+    osMutexRelease(flash_lock);
+    return ok;
 }

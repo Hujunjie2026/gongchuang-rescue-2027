@@ -13,10 +13,9 @@
 #include "motor_calc.h"
 #include "tim.h"
 
-/** 电机 A 的转向符号：+1 表示 motor_set() 正值 = AT8236「正向」（IN1 驱动，OUT1 → OUT2，芯片手册 p.2、p.5）。
- *  待核实：装车后按 T10 实测，改成让正值 = 车向前（左右电机镜像安装，通常有一侧要取 −1） */
+/** 保留电机 A 的原始正转定义（AT8236 手册 p.2、p.5）；T7 实测对应右履带前进。 */
 #define MOTOR_A_SIGN (+1)
-/** 电机 B 的转向符号，含义同 MOTOR_A_SIGN。待核实：装车后实测 */
+/** 电机 B 的原始正转对应左履带后退，物理轮组入口统一做镜像变换（T7）。 */
 #define MOTOR_B_SIGN (+1)
 
 /** 每个电机的转向符号，按 motor_id_t 索引 */
@@ -32,9 +31,17 @@ static uint32_t motor_remaining_ms[MOTOR_COUNT];
 
 /** true = 已进入比赛模式，拒绝单轮定时控制和无线点动；只在关中断状态下读写，只会从 false 变 true */
 static bool manual_locked;
+static bool stop_held; /**< KEY1 按住或尚未稳定松开，禁止所有来源领取输出。 */
+/** 显式全局停车的代数；与撤销输出一起在 PRIMASK 临界区更新，按 uint32_t 回绕。 */
+static uint32_t stop_generation;
 
-/** 无线测试占空比与台架 T10 的上限一致；心跳期限来自 nrf-link.md 调试动作约定。 */
-#define MOTOR_TEST_MAX_PERMILLE 300
+/* 路线唯一写者及 TIM6 共享；所有访问都在保存/恢复 PRIMASK 的临界区内。 */
+static bool route_owned;
+static motor_route_end_t route_end; /* 仅在 PRIMASK 临界区读取/写入。 */
+static uint16_t route_segment_ms; /* 本段剩余毫秒；普通刷新不续期。 */
+static uint16_t route_refresh_ms; /* 本地任务失联即撤销路线，绝不等待无线。 */
+
+/** 无线心跳期限来自 nrf-link.md 调试动作约定。 */
 #define MOTOR_TEST_HEARTBEAT_MS 500u
 
 /** 心跳倒计时为零表示当前没有无线动作；对应动作序号只在倒计时非零时有效。 */
@@ -81,11 +88,25 @@ static void motor_apply(motor_id_t id, int32_t duty_permille)
     TIM1->CR1 &= ~TIM_CR1_UDIS; // 允许下一次更新事件同时应用该电机两路比较值。
 }
 
+/** @brief 原子装载物理双轮占空比，left、right 均为 ±800‰，正为向前。
+ * 调用方已关中断；不改期限。方向取自 T7 2026-11-18 的前进/转向实测。
+ */
+static void motor_apply_wheels(int16_t left, int16_t right)
+{
+    TIM1->CR1 |= TIM_CR1_UDIS;              // 暂停更新，避免只换向一侧。
+    motor_preload(MOTOR_A, right);          // 右履带向前对应 A 正向。
+    motor_preload(MOTOR_B, -(int32_t)left); // 左履带镜像，向前对应 B 负向。
+    TIM1->CR1 &= ~TIM_CR1_UDIS;             // 下一次更新同时应用四路比较值。
+}
+
 /**
  * @brief 同时滑行、清除双侧定时及无线心跳。调用方已屏蔽中断；无参数、无返回值。
  */
 static void motor_cancel_all(void)
 {
+    route_owned = false;  // 撤销所有权后，迟到的 apply 不得重启动作。
+    route_segment_ms = 0; // 同步撤销本段期限。
+    route_refresh_ms = 0; // 同步撤销本地刷新期限。
     test_heartbeat_ms = 0u; // 先撤销无线控制权，之后心跳无法恢复动作。
     TIM1->CR1 |= TIM_CR1_UDIS; // 暂停更新，四路 CCR 一起切换到滑行。
     for (unsigned i = 0; i < MOTOR_COUNT; i++)
@@ -94,6 +115,26 @@ static void motor_cancel_all(void)
         motor_preload((motor_id_t)i, 0); // IN1 = IN2 = 0，双侧滑行。
     }
     TIM1->CR1 &= ~TIM_CR1_UDIS; // 允许下一 PWM 周期同时应用所有停车值。
+}
+
+/** @brief 使停车前排队的 START 失效，同时撤销输出和所有权。调用方须已关中断。 */
+static void motor_global_stop(void)
+{
+    if (route_owned)
+        route_end = MOTOR_ROUTE_STOPPED; // 仅抢在路线释放前的 STOP 可结束本轮。
+    ++stop_generation; // 即使当前已滑行，也可能有 START 正在队列里。
+    motor_cancel_all();
+}
+
+/** @brief 单轮命令接管活动无线轮组。duty_permille 为新命令的有符号占空比（‰），调用方已关中断。 */
+static void motor_override_wireless(int32_t duty_permille)
+{
+    if (test_heartbeat_ms == 0u)
+        return;
+    if (duty_permille == 0)
+        motor_global_stop(); // 零命令接管无线双轮时，两侧输出均撤销。
+    else
+        motor_cancel_all(); // 非零命令替换动作，旧心跳失效。
 }
 
 void motor_init(void)
@@ -120,10 +161,12 @@ void motor_set(motor_id_t id, int32_t duty_permille)
     // 保存并恢复 PRIMASK，而不是无条件开中断：这样在中断里、已关中断的故障处理里调用也安全
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
-    if (test_heartbeat_ms != 0u)
+    if (manual_locked || stop_held || route_owned)
     {
-        motor_cancel_all(); // 单轮自主控制接管，旧无线动作的另一侧也应先停下。
+        __set_PRIMASK(primask); // 台架路线期间禁止其他任务覆盖单侧输出。
+        return;
     }
+    motor_override_wireless(duty_permille);
     motor_remaining_ms[id] = 0u;
     motor_apply(id, duty_permille);
     __set_PRIMASK(primask);
@@ -131,7 +174,8 @@ void motor_set(motor_id_t id, int32_t duty_permille)
 
 bool motor_set_timed(motor_id_t id, int32_t duty_permille, uint32_t duration_ms)
 {
-    if ((unsigned)id >= MOTOR_COUNT)
+    if ((unsigned)id >= MOTOR_COUNT || (duration_ms != 0u &&
+        (duty_permille < -MOTOR_TEST_MAX_PERMILLE || duty_permille > MOTOR_TEST_MAX_PERMILLE)))
     {
         return false;
     }
@@ -143,15 +187,12 @@ bool motor_set_timed(motor_id_t id, int32_t duty_permille, uint32_t duration_ms)
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
     // 比赛模式锁的最后一道关：和 motor_lock_manual() 在同一种临界区里读写，二者不可能交错
-    if (manual_locked)
+    if (manual_locked || stop_held || route_owned)
     {
         __set_PRIMASK(primask);
         return false;
     }
-    if (test_heartbeat_ms != 0u)
-    {
-        motor_cancel_all(); // 有线控制接管后不再接受旧无线心跳。
-    }
+    motor_override_wireless(duty_permille);
     // 占空比和剩余时间在同一个临界区里设置，时基中断看不到「已经在转、但还没开始计时」的中间状态
     motor_apply(id, duty_permille);
     motor_remaining_ms[id] = duration_ms;
@@ -171,21 +212,23 @@ bool motor_test_wheels(uint16_t motion_seq, int16_t left_permille, int16_t right
     }
     uint32_t primask = __get_PRIMASK(); // 保存调用前的中断状态。
     __disable_irq();                     // 从检查比赛锁到同时装好两路倒计时之间不能切换任务。
-    if (manual_locked)
+    if (manual_locked || (stop_held && !stop) || (route_owned && !stop))
     {
         __set_PRIMASK(primask); // 比赛中的自主驱动也不能被无线停车命令覆盖。
         return false;
     }
-    // T7 手拨向后时右 A 计数减、左 B 计数增，故向前取反；T10 台架验证正 PWM 对应正计数。
-    TIM1->CR1 |= TIM_CR1_UDIS;              // 暂停影子寄存器更新，确保四个通道同一周期生效。
-    motor_preload(MOTOR_A, right_permille); // 右履带向前采用电机 A 原始正方向。
-    motor_preload(MOTOR_B, -left_permille); // 左履带镜像安装，向前采用电机 B 原始负方向。
+    if (stop)
+    {
+        motor_global_stop();    // 显式无线停车也撤销排队及预检中的路线。
+        __set_PRIMASK(primask);
+        return true;
+    }
+    motor_apply_wheels(left_permille, right_permille);
     motor_remaining_ms[MOTOR_A] = duration_ms; // 右侧到期由 TIM6 清零，占空比为零时取消计时。
     motor_remaining_ms[MOTOR_B] = duration_ms; // 左侧在同一节拍到期，不依赖电脑发送停车。
     test_motion_seq = motion_seq;               // 心跳只能为这次动作续期。
     test_keep_valid = false;                    // 下一动作可以从任意心跳命令序号开始。
-    test_heartbeat_ms = stop ? 0u : MOTOR_TEST_HEARTBEAT_MS; // 新动作从第一拍便受失联保护。
-    TIM1->CR1 &= ~TIM_CR1_UDIS;                // 下一次 PWM 更新同时应用四个比较值。
+    test_heartbeat_ms = MOTOR_TEST_HEARTBEAT_MS; // 新无线动作从第一拍便受失联保护。
     __set_PRIMASK(primask);                    // 所有输出和期限均已设置，再恢复调用前的状态。
     return true;
 }
@@ -215,13 +258,119 @@ bool motor_test_keep(uint16_t motion_seq, uint16_t keep_seq)
     return accepted;
 }
 
+bool motor_route_claim(uint32_t generation)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq(); // 与 KEY0 锁、人工点动、TIM6 到期互斥。
+    // 原始单轮输出没有倒计时；TIM1 四个预装载值全零才是两侧都已命令滑行。
+    bool granted = generation == stop_generation && !stop_held && !route_owned && test_heartbeat_ms == 0u &&
+                   motor_remaining_ms[MOTOR_A] == 0u && motor_remaining_ms[MOTOR_B] == 0u &&
+                   (TIM1->CCR1 | TIM1->CCR2 | TIM1->CCR3 | TIM1->CCR4) == 0u;
+    if (granted)
+    {
+        route_end = MOTOR_ROUTE_LOST; // 无显式停车/主动释放而失去所有权即为驱动失效。
+        route_owned = true; // 空载预检不启动段计时或刷新计时。
+    }
+    __set_PRIMASK(primask);
+    return granted;
+}
+
+bool motor_route_owned(void)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq(); // 与 TIM6 到期或手动撤销串行，读状态不触碰期限。
+    bool owned = route_owned;
+    __set_PRIMASK(primask);
+    return owned;
+}
+
+bool motor_route_begin_segment(uint16_t duration_ms)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq(); // 停止、换段、重新装载期限作为同一个操作。
+    bool accepted = route_owned && duration_ms != 0u;
+    if (accepted)
+    {
+        motor_apply_wheels(0, 0); // 边界撤销旧段输出，等待新段的第一组指令。
+        route_segment_ms = duration_ms;
+        route_refresh_ms = MOTOR_ROUTE_REFRESH_MAX_MS;
+    }
+    else if (route_owned)
+    {
+        motor_cancel_all(); // 无效段必须结束整趟。
+    }
+    __set_PRIMASK(primask);
+    return accepted;
+}
+
+/** @brief 将单轮有符号占空比（int16_t 全范围，‰）钳到台架上限；纯计算，可重入。 */
+static int16_t route_limit(int16_t duty)
+{
+    if (duty > MOTOR_TEST_MAX_PERMILLE)
+        return MOTOR_TEST_MAX_PERMILLE;
+    if (duty < -MOTOR_TEST_MAX_PERMILLE)
+        return -MOTOR_TEST_MAX_PERMILLE;
+    return duty;
+}
+
+bool motor_route_apply(int16_t left, int16_t right, uint16_t valid_ms)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq(); // 从所有权检查到双轮预装载期间不允许取消或超时插入。
+    // 两次计数均为零表示刚领取；只剩刷新时限表示段已结束，普通刷新不能开新段。
+    bool accepted = route_owned && valid_ms != 0u && (route_segment_ms != 0u || route_refresh_ms == 0u);
+    if (accepted)
+    {
+        if (route_segment_ms == 0u)
+            route_segment_ms = valid_ms; // 三接口用法：本段绝对期限只在首拍确定。
+        route_refresh_ms = valid_ms < MOTOR_ROUTE_REFRESH_MAX_MS ? valid_ms : MOTOR_ROUTE_REFRESH_MAX_MS;
+        motor_apply_wheels(route_limit(left), route_limit(right));
+    }
+    else if (route_owned && valid_ms == 0u)
+    {
+        motor_cancel_all(); // 零时限不能遗留上一次输出。
+    }
+    __set_PRIMASK(primask);
+    return accepted;
+}
+
+motor_route_end_t motor_route_release(void)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq(); // 过期后的清理不能误停随后接管的手动或比赛输出。
+    if (route_owned)
+    {
+        route_end = MOTOR_ROUTE_RELEASED; // 先锁存自然释放，再撤双轮；中间不允许 STOP 插入。
+        motor_cancel_all();
+    }
+    motor_route_end_t result = route_end; // 同一临界区取走结果，之后到达的 STOP 属于下一事件。
+    __set_PRIMASK(primask);
+    return result;
+}
+
 void motor_lock_manual(void)
 {
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
-    // 先上锁再停车，都在同一个临界区里：之后任何 motor_set_timed 都会被拒绝
-    manual_locked = true;
-    motor_cancel_all(); // 同时停车并撤销旧动作心跳。
+    if (!manual_locked)
+    {
+        manual_locked = true; // 原始 PWM、点动、人工定时从此不能再次驱动。
+        ++stop_generation; // 锁存前已入队但尚未认领的请求不得越过边界。
+        if (!route_owned)
+            motor_cancel_all(); // 已由自主路线认领时保留其段期限、租期和输出。
+    }
+    __set_PRIMASK(primask);
+}
+
+void motor_route_stop_hold(bool held)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    if (held != stop_held)
+    {
+        stop_held = held;
+        motor_global_stop(); // 两个边沿都换代，按住期间排队的 START 松手后仍无效。
+    }
     __set_PRIMASK(primask);
 }
 
@@ -229,8 +378,17 @@ void motor_stop_all(void)
 {
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
-    motor_cancel_all(); // 故障、显式停车和启动初始化共用相同的双轮撤销操作。
+    motor_global_stop(); // 故障、有线 stop 和启动初始化均使此前的 START 失效。
     __set_PRIMASK(primask);
+}
+
+uint32_t motor_stop_generation(void)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq(); // 可嵌套在 START 的比较及领取临界区内。
+    uint32_t generation = stop_generation;
+    __set_PRIMASK(primask);
+    return generation;
 }
 
 void motor_tick_1ms(void)
@@ -239,6 +397,14 @@ void motor_tick_1ms(void)
     // 这里同样关中断，满足 motor_apply 的前提，也不会和它交错。任务侧访问时本来就关着中断
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
+    if (route_owned && route_refresh_ms != 0u)
+    {
+        --route_refresh_ms; // 段间也计时；失联与段末同拍时先撤销整趟。
+        if (route_refresh_ms == 0u)
+            motor_cancel_all();
+        else if (route_segment_ms != 0u && --route_segment_ms == 0u)
+            motor_apply_wheels(0, 0); // 到期当拍滑行，剩余租期只允许显式换段。
+    }
     if (test_heartbeat_ms != 0u)
     {
         test_heartbeat_ms--; // 只有实际需要心跳的无线动作才递减失联期限。

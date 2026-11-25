@@ -4,11 +4,22 @@
  */
 #include "unity.h"
 #include "nrf_diag.h"
+#include "dts_task.h"
+#include "route_test.h"
+#include "sample_log.h"
 #include "safety_task.h"
 #include "sensors.h"
 #include "encoder.h"
 #include "time_us.h"
 
+/** @brief 模拟已封存而尚未归档的一轮。 */
+route_status_t route_test_status(void)
+{
+    return (route_status_t){.run_id = 17, .archive_id = 17, .phase = 4, .reason = 2, .flags = 3};
+}
+/** @brief 记录服务直接提供 TF 状态，无线读取不访问 SDIO。 */
+static uint8_t media_state;
+uint8_t sample_log_media_state(void) { return media_state; }
 static run_mode_t mode;
 static tof_frame_t laser;
 static imu_sample_t imu;
@@ -39,6 +50,7 @@ run_mode_t safety_mode(void) { return mode; }
 void setUp(void)
 {
     mode = MODE_DEBUG;
+    media_state = SAMPLE_MEDIA_ABSENT;
     nrf_diag_reset();
     imu = (imu_sample_t){0};
     laser = (tof_frame_t){0};
@@ -48,43 +60,22 @@ void setUp(void)
 /** @brief 没有动态资源。 */
 void tearDown(void) {}
 
-/** @brief 订阅跨 32 位时钟回绕，非法续租不应延长旧租期。 */
-static void test_lease_wrap_and_bad_request(void)
+/** @brief 替代三向缓存读取，刻意让左路失效，保留实际从零起算的时标。 */
+uint32_t dts_snapshot_mm(uint16_t mm[3])
 {
-    TEST_ASSERT_TRUE(nrf_diag_configure(1, 1, UINT32_MAX - 99u));
-    TEST_ASSERT_TRUE(nrf_diag_active(2899u));
-    TEST_ASSERT_FALSE(nrf_diag_configure(1, 4, 2899u));
-    TEST_ASSERT_FALSE(nrf_diag_active(2900u));
-}
-
-/** @brief 采样源在首行后被替换，单张仍需全部来自同一帧，发完自行停止。 */
-static void test_single_frozen_grid(void)
-{
-    nrf_msg_t msg;
-    laser.seq = 10;
-    for (unsigned i = 0; i < SEN0628_ZONES_8X8; i++)
-        laser.mm[i] = 1000u + i;
-    TEST_ASSERT_TRUE(nrf_diag_configure(2, 4, 0));
-    for (unsigned row = 0; row < 8; row++)
-    {
-        TEST_ASSERT_TRUE(nrf_diag_next(row * 2, &msg));
-        TEST_ASSERT_EQUAL(NRF_MSG_DIAG_TOF_ROW, msg.id);
-        TEST_ASSERT_EQUAL_UINT32(10, msg.u.diag_tof_row.frame_seq);
-        TEST_ASSERT_EQUAL(row, msg.u.diag_tof_row.row);
-        for (unsigned col = 0; col < 8; col++)
-            TEST_ASSERT_EQUAL(1000u + 8 * row + col, msg.u.diag_tof_row.mm[col]);
-        laser = (tof_frame_t){.seq = 11};
-    }
-    TEST_ASSERT_FALSE(nrf_diag_active(16));
+    mm[0] = 450;
+    mm[1] = UINT16_MAX;
+    mm[2] = 1200;
+    return tick_us / 1000u;
 }
 
 /** @brief 模拟 2 s 满载，真实量程、健康、每档预算和帧的完整性在黑盒输出上验证。 */
-static void test_high_profile_budget_and_fairness(void)
+static void test_autonomous_stream_budget(void)
 {
     unsigned imu_n = 0, enc_n = 0, grids = 0, health_n = 0, wdg_n = 0, row = 0;
     uint32_t frame = 0;
     nrf_msg_t msg;
-    TEST_ASSERT_TRUE(nrf_diag_configure(15, 3, 0));
+    unsigned dts_n = 0, route_n = 0;
     for (unsigned t = 0; t < 2000; t++)
     {
         // 假传感器按板端的采样频率更新，不随测试的调度轮询次数提速。
@@ -101,9 +92,9 @@ static void test_high_profile_budget_and_fairness(void)
             laser.seq++;
             laser.t_us = tick_us;
         }
-        // 订阅续期时若恰在发某一行，后续行仍应接着原帧，预算周期也不应被重启。
-        if (t == 1330)
-            TEST_ASSERT_TRUE(nrf_diag_configure(15, 3, t));
+        // 途中 KEY0 锁存，调度继续，仅由车端时钟控制。
+        if (t == 1000)
+            mode = MODE_MATCH;
         if (!nrf_diag_next(t, &msg))
             continue;
         TEST_ASSERT_FALSE(nrf_diag_next(t, &msg));
@@ -121,6 +112,19 @@ static void test_high_profile_budget_and_fairness(void)
             TEST_ASSERT_EQUAL_UINT8(row, msg.u.diag_tof_row.row);
             row = (row + 1u) % 8u;
             grids += row == 0;
+            break;
+        case NRF_MSG_TLM_ROUTE:
+            ++route_n;
+            TEST_ASSERT_EQUAL_UINT32(17, msg.u.route_status.archive_id);
+            TEST_ASSERT_EQUAL_UINT8(4, msg.u.route_status.phase);
+            TEST_ASSERT_EQUAL_UINT8(2, msg.u.route_status.reason);
+            TEST_ASSERT_EQUAL_UINT8(1, msg.u.route_status.media_state);
+            break;
+        case NRF_MSG_TLM_DTS:
+            dts_n++;
+            TEST_ASSERT_EQUAL_UINT16(450, msg.u.dts.mm[0]);
+            TEST_ASSERT_EQUAL_UINT16(UINT16_MAX, msg.u.dts.mm[1]);
+            TEST_ASSERT_EQUAL_UINT16(1200, msg.u.dts.mm[2]);
             break;
         case NRF_MSG_DIAG_ENC:
             enc_n++;
@@ -140,114 +144,69 @@ static void test_high_profile_budget_and_fairness(void)
         default: TEST_FAIL_MESSAGE("unexpected stream");
         }
     }
-    TEST_ASSERT_EQUAL(200, imu_n);
-    TEST_ASSERT_TRUE(grids >= 30 && grids <= 31);
+    TEST_ASSERT_EQUAL(40, imu_n);
+    TEST_ASSERT_EQUAL(4, grids);
+    TEST_ASSERT_EQUAL(10, route_n);
+    TEST_ASSERT_EQUAL(20, dts_n);
     TEST_ASSERT_EQUAL(20, enc_n);
     TEST_ASSERT_EQUAL(2, health_n);
     TEST_ASSERT_EQUAL(2, wdg_n);
 }
 
-/** @brief 模拟无线阻塞后恢复：连续模式丢旧帧而单张模式保持冻结；比赛模式销毁会话。 */
-static void test_congestion_and_mode_change(void)
-{
-    nrf_msg_t msg;
-    for (unsigned profile = 3; profile <= 4; profile++)
-    {
-        laser.seq = 20;
-        laser.t_us = tick_us = 0;
-        TEST_ASSERT_TRUE(nrf_diag_configure(2, profile, 0));
-        TEST_ASSERT_TRUE(nrf_diag_next(0, &msg));
-        laser.seq = 21;
-        laser.t_us = tick_us = 700000;
-        TEST_ASSERT_TRUE(nrf_diag_next(700, &msg));
-        TEST_ASSERT_EQUAL(profile == 4 ? 20 : 21, msg.u.diag_tof_row.frame_seq);
-        TEST_ASSERT_EQUAL(profile == 4 ? 1 : 0, msg.u.diag_tof_row.row);
-        mode = MODE_MATCH;
-        TEST_ASSERT_FALSE(nrf_diag_next(702, &msg));
-        TEST_ASSERT_FALSE(nrf_diag_configure(2, profile, 702));
-        mode = MODE_DEBUG;
-        TEST_ASSERT_FALSE(nrf_diag_active(703));
-    }
-}
-
-/** @brief 在线但旧的样本及离线后的存量样本不能当新数据，健康包仍解释无数据的原因。 */
-static void test_stale_and_offline(void)
+/** @brief 过时/离线样本不广播；启动恰逢 tick 回绕时健康、DTS 和编码器继续下行。 */
+static void test_stale_and_wrap(void)
 {
     nrf_msg_t msg;
     tick_us = 1000000;
     imu.seq = laser.seq = 1;
     st.state = SENSOR_OFFLINE;
-    si.errors = 6;
-    st.errors = 7;
-    TEST_ASSERT_TRUE(nrf_diag_configure(11, 3, 1000));
-    TEST_ASSERT_TRUE(nrf_diag_next(1000, &msg));
-    TEST_ASSERT_EQUAL(NRF_MSG_DIAG_HEALTH, msg.id);
-    TEST_ASSERT_EQUAL_UINT8(1, msg.u.diag_health.online);
-    TEST_ASSERT_EQUAL_UINT16(1000, msg.u.diag_health.imu_age_ms);
-    TEST_ASSERT_EQUAL_UINT16(UINT16_MAX, msg.u.diag_health.tof_age_ms);
-    TEST_ASSERT_EQUAL_UINT32(6, msg.u.diag_health.imu_errors);
-    TEST_ASSERT_EQUAL_UINT32(7, msg.u.diag_health.tof_errors);
-    TEST_ASSERT_TRUE(nrf_diag_next(1002, &msg));
-    TEST_ASSERT_EQUAL(NRF_MSG_DIAG_WDG, msg.id);
-    TEST_ASSERT_FALSE(nrf_diag_next(1090, &msg));
-    TEST_ASSERT_TRUE(nrf_diag_configure(0, 0, 1100));
-    TEST_ASSERT_FALSE(nrf_diag_active(1101));
+    unsigned health = 0, enc = 0, dts = 0;
+    for (uint32_t offset = 0; offset < 200; offset++)
+    {
+        if (!nrf_diag_next(UINT32_MAX - 50u + offset, &msg))
+            continue;
+        TEST_ASSERT_NOT_EQUAL(NRF_MSG_DIAG_TOF_ROW, msg.id);
+        TEST_ASSERT_NOT_EQUAL(NRF_MSG_DIAG_IMU, msg.id);
+        if (msg.id == NRF_MSG_DIAG_HEALTH)
+        {
+            ++health;
+            TEST_ASSERT_EQUAL_UINT16(UINT16_MAX, msg.u.diag_health.tof_age_ms);
+        }
+        enc += msg.id == NRF_MSG_DIAG_ENC;
+        dts += msg.id == NRF_MSG_TLM_DTS;
+    }
+    TEST_ASSERT_EQUAL(1, health);
+    TEST_ASSERT_EQUAL(2, enc);
+    TEST_ASSERT_EQUAL(2, dts);
 }
 
-/** @brief 比赛自动从新帧开始，超过调试租期仍只发双编码器和完整点阵；上行不能替换它。 */
-static void test_match_fixed_streams_without_uplink(void)
+/** @brief 记录服务的十种 TF 状态全部通过同一个自发包传递，无需查询或探卡。 */
+static void test_all_media_states(void)
 {
     nrf_msg_t msg;
-    laser.seq = 10;
-    TEST_ASSERT_TRUE(nrf_diag_configure(2, 4, 0));
-    TEST_ASSERT_TRUE(nrf_diag_next(0, &msg)); // 退出调试时仍有七行没发
-    mode = MODE_MATCH;
-    unsigned enc = 0, grids = 0, row = 0;
-    uint32_t seq = 0;
-    for (uint32_t t = 0; t < 4000; t++)
+    for (unsigned state = SAMPLE_MEDIA_UNKNOWN; state <= SAMPLE_MEDIA_BACKPRESSURE; ++state)
     {
-        tick_us = t * 1000u;
-        if (t % TOF_PERIOD_MS == 0)
+        media_state = (uint8_t)state;
+        bool reported = false;
+        for (unsigned dt = 0; dt < 200; ++dt)
         {
-            laser.seq++;
-            laser.t_us = tick_us;
+            if (nrf_diag_next(state * 200u + dt, &msg) && msg.id == NRF_MSG_TLM_ROUTE)
+            {
+                TEST_ASSERT_EQUAL_UINT8(state, msg.u.route_status.media_state);
+                TEST_ASSERT_EQUAL_UINT32(17, msg.u.route_status.run_id);
+                reported = true;
+            }
         }
-        TEST_ASSERT_FALSE(nrf_diag_active(t));
-        if (t == 1000)
-            TEST_ASSERT_FALSE(nrf_diag_configure(15, 3, t));
-        if (!nrf_match_next(t, &msg))
-            continue;
-        if (msg.id == NRF_MSG_DIAG_ENC)
-        {
-            TEST_ASSERT_EQUAL_INT32(-13, msg.u.diag_enc.count_a);
-            TEST_ASSERT_EQUAL_INT32(27, msg.u.diag_enc.count_b);
-            enc++;
-        }
-        else
-        {
-            TEST_ASSERT_EQUAL(NRF_MSG_DIAG_TOF_ROW, msg.id);
-            if (!row)
-                seq = msg.u.diag_tof_row.frame_seq;
-            TEST_ASSERT_NOT_EQUAL_UINT32(10, seq);
-            TEST_ASSERT_EQUAL_UINT32(seq, msg.u.diag_tof_row.frame_seq);
-            TEST_ASSERT_EQUAL_UINT8(row, msg.u.diag_tof_row.row);
-            row = (row + 1) % 8;
-            grids += !row;
-        }
+        TEST_ASSERT_TRUE(reported);
     }
-    TEST_ASSERT_EQUAL(40, enc);
-    TEST_ASSERT_EQUAL(20, grids);
 }
 
-/** @brief 运行所有诊断行为测试并返回失败数。 */
+/** @brief 运行固定预算与回绕测试。 */
 int main(void)
 {
     UNITY_BEGIN();
-    RUN_TEST(test_lease_wrap_and_bad_request);
-    RUN_TEST(test_single_frozen_grid);
-    RUN_TEST(test_high_profile_budget_and_fairness);
-    RUN_TEST(test_congestion_and_mode_change);
-    RUN_TEST(test_stale_and_offline);
-    RUN_TEST(test_match_fixed_streams_without_uplink);
+    RUN_TEST(test_autonomous_stream_budget);
+    RUN_TEST(test_stale_and_wrap);
+    RUN_TEST(test_all_media_states);
     return UNITY_END();
 }

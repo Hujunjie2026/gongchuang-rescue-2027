@@ -48,7 +48,7 @@ static const struct
     {"TLM_ENCODER", NRF_MSG_DIAG_ENC},
     {"TLM_HEALTH", NRF_MSG_DIAG_HEALTH},
     {"TLM_WDG", NRF_MSG_DIAG_WDG},
-    {"TLM_HWT101", NRF_MSG_TLM_HWT101},
+    {"TLM_HWT101", NRF_MSG_TLM_HWT101}, {"TLM_DTS", NRF_MSG_TLM_DTS}, {"TLM_ROUTE", NRF_MSG_TLM_ROUTE},
     {"CMD_MODE", NRF_MSG_CMD_MODE},
 };
 
@@ -70,6 +70,21 @@ static void msg_from_fields(nrf_msg_id_t id, const long long *v, nrf_msg_t *m)
             {
                 m->u.diag_wdg.ages_ms[j] = (uint16_t)v[1 + j];
             }
+            break;
+        case NRF_MSG_TLM_ROUTE:
+            m->u.route_status.t_ms = v[0];
+            m->u.route_status.run_id = v[1];
+            m->u.route_status.archive_id = v[2];
+            m->u.route_status.phase = v[3];
+            m->u.route_status.reason = v[4];
+            m->u.route_status.flags = v[5];
+            m->u.route_status.archive_flags = v[6];
+            m->u.route_status.media_state = v[7];
+            break;
+        case NRF_MSG_TLM_DTS:
+            m->u.dts.t_ms = (uint32_t)v[0];
+            for (size_t i = 0; i < 3; ++i)
+                m->u.dts.mm[i] = (uint16_t)v[i + 1];
             break;
         case NRF_MSG_TLM_HWT101:
             m->u.hwt101.sample_ms = (uint32_t)v[0];
@@ -264,7 +279,7 @@ static void test_pack_unpack_match_vectors(void)
         TEST_ASSERT_EQUAL_MEMORY_MESSAGE(&m.u, &back.u, sizeof m.u, vec[i].name);
         checked++;
     }
-    TEST_ASSERT_EQUAL_INT(22, checked);
+    TEST_ASSERT_EQUAL_INT(24, checked);
 }
 
 /** @brief 向量里的无线包：nrf_pkt_build 拼出同样 32 字节，nrf_pkt_data 取回帧。 */
@@ -328,109 +343,87 @@ static void test_unpack_rejects_wrong_length_and_unknown_id(void)
     TEST_ASSERT_EQUAL_size_t(0, nrf_msg_pack(&m, small, sizeof small));
 }
 
-/** @brief 调试模式：PC→车的消息长度正确就 OK；车→PC 的编号算未知；长度错算 BAD_LEN。 */
-static void test_accept_debug_mode(void)
+/** @brief 穷举两个模式的 ID/op，并逐个破坏保留字节；只放行明确规定的启停。 */
+static void test_preset_gate(void)
 {
-    uint8_t p[8] = {0x05, 0x00, 0x2C, 0x01, 0xD4, 0xFE};
-    nrf_msg_t m;
-    TEST_ASSERT_EQUAL(NRF_RX_OK, nrf_msg_accept(MODE_DEBUG, NRF_MSG_CMD_DRIVE, p, 6, &m));
-    TEST_ASSERT_EQUAL_UINT16(5, m.u.cmd_drive.seq);
-    TEST_ASSERT_EQUAL_INT16(300, m.u.cmd_drive.left_mm_s);
-    TEST_ASSERT_EQUAL_INT16(-300, m.u.cmd_drive.right_mm_s);
-    TEST_ASSERT_EQUAL(NRF_RX_BAD_LEN, nrf_msg_accept(MODE_DEBUG, NRF_MSG_CMD_DRIVE, p, 4, &m));
-    // 早期试装板 0x26 的六字节点动包不能当作当前八字节双轮指令。
-    TEST_ASSERT_EQUAL(NRF_RX_BAD_LEN, nrf_msg_accept(MODE_DEBUG, NRF_MSG_CMD_WHEELS, p, 6, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_OK, nrf_msg_accept(MODE_DEBUG, NRF_MSG_PARAM_SET, p, 8, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_OK, nrf_msg_accept(MODE_DEBUG, NRF_MSG_PARAM_GET, p, 4, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_OK, nrf_msg_accept(MODE_DEBUG, NRF_MSG_CMD_SERVO, p, 4, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_OK, nrf_msg_accept(MODE_DEBUG, NRF_MSG_CMD_MODE, p, 3, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_OK, nrf_msg_accept(MODE_DEBUG, NRF_MSG_PING, p, 6, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_UNKNOWN, nrf_msg_accept(MODE_DEBUG, NRF_MSG_TLM_STATE, p, 22, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_UNKNOWN, nrf_msg_accept(MODE_DEBUG, NRF_MSG_TLM_HWT101, p, 10, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_UNKNOWN, nrf_msg_accept(MODE_DEBUG, NRF_MSG_CMD_ACK, p, 4, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_UNKNOWN, nrf_msg_accept(MODE_DEBUG, NRF_MSG_PONG, p, 8, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_UNKNOWN, nrf_msg_accept(MODE_DEBUG, 0x7F, p, 0, &m));
-}
-
-/** @brief 比赛模式：PARAM_SET 和全部 CMD_*（以及 PARAM_GET）即使格式完全正确也被拒绝，且不解包。 */
-static void test_accept_match_mode_drops_control(void)
-{
-    uint8_t p[8] = {0x05, 0x00, 0x2C, 0x01, 0xD4, 0xFE, 0, 0};
-    nrf_msg_t m;
-    memset(&m, 0xA5, sizeof m);
-    TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_CMD_DRIVE, p, 6, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_CMD_WHEELS, p, 8, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_CMD_KEEP, p, 4, &m));
-    // 被拒绝时不解包：输出保持原样
-    TEST_ASSERT_EQUAL_HEX8(0xA5, ((uint8_t *)&m)[sizeof m - 1]);
-    TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_CMD_SERVO, p, 4, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_CMD_MODE, p, 3, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_PARAM_SET, p, 8, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_PARAM_GET, p, 4, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_DIAG_SUB, p, 4, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_DIAG_SUB, p, 1, &m));
-    // 长度错的控制消息也是 DENIED（把关在解包之前）；未知编号同样 DENIED
-    TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, NRF_MSG_CMD_DRIVE, p, 3, &m));
-    TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(MODE_MATCH, 0x7F, p, 0, &m));
-}
-
-/** @brief 比赛模式：PING 照常应答（长度正确才 OK）。 */
-static void test_accept_match_mode_allows_ping(void)
-{
-    uint8_t p[6] = {0xFF, 0xFF, 0x7B, 0, 0, 0};
-    nrf_msg_t m;
-    TEST_ASSERT_EQUAL(NRF_RX_OK, nrf_msg_accept(MODE_MATCH, NRF_MSG_PING, p, 6, &m));
-    TEST_ASSERT_EQUAL_UINT16(65535, m.u.ping.seq);
-    TEST_ASSERT_EQUAL_UINT32(123, m.u.ping.pc_us);
-    TEST_ASSERT_EQUAL(NRF_RX_BAD_LEN, nrf_msg_accept(MODE_MATCH, NRF_MSG_PING, p, 5, &m));
-}
-
-/** @brief 每种命令都能取出序号（payload 最前面 2 字节）；PING 不是带序号的命令。 */
-static void test_cmd_seq_for_every_command(void)
-{
-    static const struct
+    nrf_msg_t out;
+    uint8_t req[22] = {8, 0xff, 42};
+    for (unsigned mode = 0; mode <= 1; ++mode)
     {
-        uint8_t id;
-        size_t n;
-    } cmds[] = {{NRF_MSG_PARAM_GET, 4}, {NRF_MSG_PARAM_SET, 8}, {NRF_MSG_CMD_DRIVE, 6},
-                {NRF_MSG_CMD_SERVO, 4}, {NRF_MSG_CMD_MODE, 3}, {NRF_MSG_DIAG_SUB, 4},
-                {NRF_MSG_CMD_WHEELS, 8}, {NRF_MSG_CMD_KEEP, 4}};
-    uint8_t p[8] = {0x34, 0x12, 0, 0, 0, 0, 0, 0};
-    nrf_msg_t m;
-    uint16_t seq = 0;
-    for (size_t i = 0; i < sizeof cmds / sizeof cmds[0]; i++)
-    {
-        TEST_ASSERT_EQUAL(NRF_RX_OK, nrf_msg_accept(MODE_DEBUG, cmds[i].id, p, cmds[i].n, &m));
-        seq = 0;
-        TEST_ASSERT_TRUE(nrf_msg_cmd_seq(&m, &seq));
-        TEST_ASSERT_EQUAL_HEX16(0x1234, seq);
+        for (unsigned i = 0; i <= UINT8_MAX; ++i)
+        {
+            req[0] = 8;
+            int expected = i == 0x28 ? NRF_RX_OK : NRF_RX_DENIED;
+            TEST_ASSERT_EQUAL(expected, nrf_msg_accept(mode, i, req, 22, &out));
+            req[0] = i;
+            expected = i == 8 || i == 9 ? NRF_RX_OK : NRF_RX_DENIED;
+            TEST_ASSERT_EQUAL(expected, nrf_msg_accept(mode, 0x28, req, 22, &out));
+        }
+        req[0] = 9;
+        req[2] = 0;
+        TEST_ASSERT_EQUAL(NRF_RX_OK, nrf_msg_accept(mode, 0x28, req, 22, &out));
+        req[0] = 8;
+        TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(mode, 0x28, req, 22, &out));
+        req[2] = 42;
+        for (unsigned i = 6; i < sizeof req; ++i)
+        {
+            req[i] = 1;
+            TEST_ASSERT_EQUAL(NRF_RX_DENIED, nrf_msg_accept(mode, 0x28, req, 22, &out));
+            req[i] = 0;
+        }
+        TEST_ASSERT_EQUAL(NRF_RX_BAD_LEN, nrf_msg_accept(mode, 0x28, req, 21, &out));
+        TEST_ASSERT_EQUAL(NRF_RX_BAD_LEN, nrf_msg_accept(mode, 0x28, req, 23, &out));
     }
-    TEST_ASSERT_EQUAL(NRF_RX_OK, nrf_msg_accept(MODE_DEBUG, NRF_MSG_PING, p, 6, &m));
-    TEST_ASSERT_FALSE(nrf_msg_cmd_seq(&m, &seq));
 }
 
-/**
- * @brief 去重：第一条命令是新的；同序号重发是重复，缓存的应答原样可取；下一个序号又是新的。
- *        序号 0 和 65535 回绕不特殊；清空后同一个序号又算新的（链路重开）。
- */
-static void test_dedup_same_seq_runs_once(void)
+static unsigned route_enqueues; /**< 单槽替身的受理次数。 */
+static bool route_slot_open;
+
+/** @brief 模拟非阻塞邮箱；仅在单线程测试调用，记录真正受理的请求数。 */
+static bool test_enqueue(const uint8_t *request)
 {
-    nrf_dedup_t d;
-    nrf_dedup_init(&d);
-    TEST_ASSERT_TRUE(nrf_dedup_is_new(&d, 0));
+    (void)request;
+    if (route_slot_open)
+    {
+        ++route_enqueues;
+    }
+    return route_slot_open;
+}
 
-    nrf_msg_t ack;
-    memset(&ack, 0, sizeof ack);
-    ack.id = NRF_MSG_CMD_ACK;
-    ack.u.cmd_ack = (nrf_cmd_ack_t){65535, NRF_MSG_CMD_DRIVE, NRF_ACK_NOT_IMPL};
-    nrf_dedup_store(&d, 65535, &ack);
-    TEST_ASSERT_FALSE(nrf_dedup_is_new(&d, 65535));
-    TEST_ASSERT_EQUAL_MEMORY(&ack, &d.reply, sizeof ack);
-    TEST_ASSERT_TRUE(nrf_dedup_is_new(&d, 0));
-    TEST_ASSERT_TRUE(nrf_dedup_is_new(&d, 65534));
-
-    nrf_dedup_init(&d);
-    TEST_ASSERT_TRUE(nrf_dedup_is_new(&d, 65535));
+/** @brief 以真实邮箱的非阻塞约定模拟丢回执、停车抢占、旧结果和换 tag 重放。 */
+static void test_preset_exchange(void)
+{
+    nrf_route_exchange_t ex = {0};
+    uint8_t start[22] = {8, 31, 7}, stop[22] = {9, 32, 8}, reply[22];
+    route_enqueues = 0;
+    route_slot_open = false;
+    TEST_ASSERT_TRUE(nrf_route_receive(&ex, start, test_enqueue, reply));
+    TEST_ASSERT_EQUAL(1, reply[6]);
+    route_slot_open = true;
+    TEST_ASSERT_FALSE(nrf_route_receive(&ex, start, test_enqueue, reply));
+    TEST_ASSERT_FALSE(nrf_route_receive(&ex, start, test_enqueue, reply));
+    // 轮 7 的 START 正在等待时，活动轮 8 的 STOP 仍能进真实执行入口。
+    TEST_ASSERT_FALSE(nrf_route_receive(&ex, stop, test_enqueue, reply));
+    TEST_ASSERT_FALSE(nrf_route_receive(&ex, stop, test_enqueue, reply));
+    TEST_ASSERT_EQUAL(2, route_enqueues);
+    TEST_ASSERT_TRUE(nrf_route_complete(&ex, stop));
+    TEST_ASSERT_TRUE(nrf_route_pending(&ex)); // STOP 完成时仍欠 B 一个终态。
+    TEST_ASSERT_FALSE(nrf_route_complete(&ex, stop));
+    uint8_t cancelled[22];
+    memcpy(cancelled, start, sizeof cancelled);
+    cancelled[6] = 2;
+    TEST_ASSERT_TRUE(nrf_route_complete(&ex, cancelled));
+    TEST_ASSERT_FALSE(nrf_route_complete(&ex, start)); // B 的迟到 OK 不能改写 INVALID。
+    TEST_ASSERT_FALSE(nrf_route_pending(&ex));
+    start[1]++;
+    TEST_ASSERT_TRUE(nrf_route_receive(&ex, start, test_enqueue, reply));
+    TEST_ASSERT_EQUAL(2, reply[6]);
+    start[2]++;
+    TEST_ASSERT_FALSE(nrf_route_receive(&ex, start, test_enqueue, reply));
+    TEST_ASSERT_TRUE(nrf_route_complete(&ex, start));
+    TEST_ASSERT_TRUE(nrf_route_receive(&ex, start, test_enqueue, reply));
+    TEST_ASSERT_EQUAL_MEMORY(start, reply, sizeof start);
+    TEST_ASSERT_EQUAL(3, route_enqueues);
 }
 
 /** @brief 运行全部测试。 */
@@ -441,10 +434,7 @@ int main(void)
     RUN_TEST(test_radio_packet_vector);
     RUN_TEST(test_radio_packet_rejects_bad_length);
     RUN_TEST(test_unpack_rejects_wrong_length_and_unknown_id);
-    RUN_TEST(test_accept_debug_mode);
-    RUN_TEST(test_accept_match_mode_drops_control);
-    RUN_TEST(test_accept_match_mode_allows_ping);
-    RUN_TEST(test_cmd_seq_for_every_command);
-    RUN_TEST(test_dedup_same_seq_runs_once);
+    RUN_TEST(test_preset_gate);
+    RUN_TEST(test_preset_exchange);
     return UNITY_END();
 }

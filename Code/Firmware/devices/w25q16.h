@@ -30,6 +30,9 @@
 /** 页 256 字节（页编程不能跨页） */
 #define W25Q16_PAGE 256u
 
+/** @brief 建立 W25 专用优先级继承互斥锁；在内核初始化后、任何使用者任务启动前调用一次。 */
+void w25q16_create_lock(void);
+
 /**
  * @brief 读 JEDEC ID（指令 0x9F）。
  * @param id 输出 3 字节：id[0] 厂商（Winbond = 0xEF）、id[1] 类型、id[2] 容量（0x15 = 16 Mbit）

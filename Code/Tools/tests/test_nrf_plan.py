@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import nrf_plan
+from legacy_radio import nrf_plan
 import nrf_term
 
 
@@ -88,28 +88,10 @@ def test_invalid_sensor_cli_fails_before_open(args: list[str], monkeypatch: pyte
     assert caught.value.code == 2
 
 
-@pytest.mark.parametrize("args,names", [
-    (["--capture", "2"], {"imu", "hwt101"}),
-    (["--capture", "2", "--streams", "tof"], {"tof"}),
-    (["--wheels", "100", "-80", "400"], {"enc", "tof"}),
-    (["--jog", "100", "400", "--streams", "hwt101,enc,imu"], {"enc", "imu", "hwt101"}),
-])
-def test_cli_passes_selected_streams(args: list[str], names: set[str], monkeypatch: pytest.MonkeyPatch) -> None:
-    """经过真实 CLI 入口验证默认值和显式通道，使用模拟链路避免访问实物。"""
-    link = Mock()
-    link.rx.stats.good_frames = link.rx.stats.lost_frames = 0
-    link.counts = {}
-    monkeypatch.setattr(nrf_term, "open_port", Mock())
-    monkeypatch.setattr(nrf_term, "Link", Mock(return_value=link))
-    capture, wheels = Mock(return_value=True), Mock(return_value=True)
-    monkeypatch.setattr(nrf_term, "run_capture", capture)
-    monkeypatch.setattr(nrf_term, "run_wheels", wheels)
-    monkeypatch.setattr(sys, "argv", ["nrf_term", "--port", "unused", *args])
-    nrf_term.main()
-    if args[0] == "--capture":
-        capture.assert_called_once_with(link, 2, frozenset(names))
-        wheels.assert_not_called()
-    else:
-        wheels.assert_called_once_with(link, 100, 100 if args[0] == "--jog" else -80, 400,
-                                       require_streams=frozenset(names))
-        capture.assert_not_called()
+@pytest.mark.parametrize("args", [["--capture", "2"], ["--plan", "bench.json"]])
+def test_old_active_capture_and_plan_are_rejected(args: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """原有静置订阅及电脑路线计划均不能通过正常终端发送。"""
+    monkeypatch.setattr(sys, "argv", ["term", "--port", "unused", *args])
+    monkeypatch.setattr(nrf_term, "open_port", lambda *_: pytest.fail("unexpected port open"))
+    with pytest.raises(SystemExit):
+        nrf_term.main()

@@ -14,7 +14,7 @@
  *
  * 一键启动的判定（每 1 ms 采样一次 KEY0）：
  *   WAIT_ARM ──松开持续 MATCH_KEY_ARM_MS──► ARMED ──按下持续 MATCH_KEY_PRESS_MS──► PRESSED
- *   PRESSED ──松开持续 MATCH_KEY_RELEASE_MS──► 进入 MODE_MATCH（之后不再看按键，直到复位）
+ *   PRESSED ──稳定松开──► 提交一次 START，重新等待下一次按压；MODE_MATCH 保持到复位。
  *   - 上电后必须先看到按键稳定松开才「上膛」：按键卡住或上电时正按着，都不会误启动。
  *   - 在**松开**时启动而不是按下时：启动那一刻手指已经离开车身，不违反「启动后不得触碰作品」。
  *   - 每一段都要求电平连续保持，期间任何一次反向读数都让这一段的计时从 0 重来，以此滤掉触点抖动。
@@ -39,7 +39,7 @@
 typedef enum
 {
     MODE_DEBUG = 0, /**< 调试模式：上电默认，允许遥控、调参、台架命令 */
-    MODE_MATCH = 1, /**< 比赛模式：一键启动之后，只允许遥测和只读查询，直到复位 */
+    MODE_MATCH = 1, /**< 实体启动后锁住人工驱动至复位，板内预置路线仍可受理启停。 */
 } run_mode_t;
 
 /** 一键启动按键的判定阶段（见文件头的状态图） */
@@ -54,7 +54,9 @@ typedef enum
 typedef struct
 {
     run_mode_t mode;         /**< 当前模式 */
-    match_key_stage_t stage; /**< 按键判定阶段；mode == MODE_MATCH 后不再变化 */
+    match_key_stage_t stage; /**< KEY0 按放阶段；KEY1 生效时复位到等待上膛。 */
+    bool stop_held;          /**< KEY1 已按下且尚未稳定松开。 */
+    uint16_t stop_release_ms; /**< KEY1 连续高电平的毫秒数。 */
     uint32_t stable_ms;      /**< 本阶段期待的电平已经连续保持了多少 ms */
 } match_lock_t;
 
@@ -66,14 +68,19 @@ typedef struct
  */
 void match_lock_init(match_lock_t *m);
 
+/** @brief 每 1 ms 先采样 KEY1，低电平立即禁止启动，连续松开 30 ms 后解除。
+ * @param m 单一任务拥有的按键状态。 @param pressed KEY1 低电平为 true。
+ * @return 当前是否禁止启动。纯计算，须先于同一拍 KEY0 判定。 */
+bool match_lock_stop_sample(match_lock_t *m, bool pressed);
+
 /**
  * @brief 喂一次按键采样，推进一键启动的判定。
  * @param m       状态
  * @param pressed 本次采样按键是否按下（KEY0 读到低电平）
- * @return 本次采样导致进入 MODE_MATCH 时返回 true（只会返回一次 true），其余情况返回 false
+ * @return 每次独立有效按放在稳定松开时返回一次 true，第一次同时锁存 MODE_MATCH。
  *
  * 必须每 1 ms 调用一次：各阈值以采样次数计，按 1 次 = 1 ms 换算。
- * 可重入（只改 *m）；同一个 *m 只能有一个调用者。已经是 MODE_MATCH 时直接返回 false。
+ * 可重入（只改 *m）；同一个 *m 只能有一个调用者。
  */
 bool match_lock_key_sample(match_lock_t *m, bool pressed);
 
@@ -90,16 +97,5 @@ bool match_lock_key_sample(match_lock_t *m, bool pressed);
  * 纯函数，可重入，可在任何上下文调用。
  */
 bool match_gate_cli(run_mode_t mode, int argc, char *const argv[]);
-
-/**
- * @brief nRF 上行消息（PC → 车）的把关。
- * @param mode   当前模式
- * @param msg_id 消息编号（Docs/protocols/nrf-link.md §3）
- * @return 允许处理返回 true
- *
- * 调试模式全部放行（未知编号由消息层自己丢弃）。比赛模式只放行不改变车辆行为的 PING，
- * 其余（包括 0x20–0x2F 的控制和调参、未知编号）一律拒绝。纯函数，可重入，可在任何上下文调用。
- */
-bool match_gate_nrf(run_mode_t mode, uint8_t msg_id);
 
 #endif /* MATCH_LOCK_H */

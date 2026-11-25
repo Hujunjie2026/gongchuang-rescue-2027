@@ -229,7 +229,9 @@ static cli_result_t sub_listen(int argc, char *argv[])
         return CLI_ERR_HANDLER;
     }
 
-    // 收到 IRQ 就把 FIFO 读空；超时也读一次，IRQ 线有问题时仍能收到（只是延迟）
+    // 清 RX_DR 后弹包可能因 SPI 失败，队首仍有数据却不再产生下降沿。
+    // CLI 空闲时最多每秒查询 50 次 FIFO，正常 IRQ 仍立即唤醒。
+    enum { LISTEN_RECHECK_MS = 20 };
     uint32_t got = 0;
     uint32_t t0 = osKernelGetTickCount();
     uint32_t start_us = time_us();
@@ -241,7 +243,8 @@ static cli_result_t sub_listen(int argc, char *argv[])
         {
             break;
         }
-        (void)nrf24_wait_irq((uint32_t)ms - waited);
+        uint32_t remaining = (uint32_t)ms - waited;
+        (void)nrf24_wait_irq(remaining < LISTEN_RECHECK_MS ? remaining : LISTEN_RECHECK_MS);
         uint8_t buf[NRF24_MAX_PAYLOAD];
         uint8_t n = 0;
         bool rpd = false;
@@ -338,11 +341,9 @@ static cli_result_t sub_stats(void)
                " frames=%" PRIu32 " crc_err=%" PRIu32 " lost=%" PRIu32 " skipped=%" PRIu32 "\r\n",
                (int)s.enabled, (int)s.radio_ok, s.rx_pkts, s.rx_bad_pkt, s.frame.good_frames,
                s.frame.crc_errors, s.frame.lost_frames, s.frame.skipped_bytes);
-    log_printf("nrf msgs denied=%" PRIu32 " unknown=%" PRIu32 " bad_len=%" PRIu32 " ping=%" PRIu32
-               " param_get=%" PRIu32 " param_set=%" PRIu32 " cmd=%" PRIu32 " dup=%" PRIu32
+    log_printf("nrf msgs denied=%" PRIu32 " bad_len=%" PRIu32 " cmd=%" PRIu32
                " cmd_exec=%" PRIu32 " retries=%u\r\n",
-               s.rx_denied, s.rx_unknown, s.rx_bad_len, s.rx_ping, s.rx_param_get, s.rx_param_set,
-               s.rx_cmd, s.rx_dup, s.cmd_exec, (unsigned)s.retries);
+               s.rx_denied, s.rx_bad_len, s.rx_cmd, s.cmd_exec, (unsigned)s.retries);
     log_printf("nrf tx frames=%" PRIu32 " fail=%" PRIu32 " burst_sent=%" PRIu32 " burst_ok=%" PRIu32
                " burst_ms=%" PRIu32 "\r\n",
                s.tx_frames, s.tx_fail, s.burst_sent, s.burst_ok, s.burst_ms);

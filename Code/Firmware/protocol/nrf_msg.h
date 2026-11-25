@@ -4,13 +4,8 @@
  *        模块前缀 nrf_msg_ / nrf_pkt_ / NRF_MSG_。
  *
  * 纯 C，不依赖 HAL，可在电脑上测试（tests/test_nrf_msg.c）；Python 版本在 Code/Tools/nrf_msg.py。
- * 依据：Docs/protocols/nrf-link.md v0.3 §2（无线包：32 字节定长，第 0 字节 = 有效数据长度 1..31，实测）、
- * §3（消息编号与字段表）、§4（参数表）、§5（命令确认与去重）。金标准向量：protocol/vectors/nrf_msgs.txt
- * （gen_nrf_vectors.py 独立生成）。
- *
- * 命令确认（v0.3）：PC→车的每条命令（PARAM_GET/SET、CMD_*）第一个字段是 PC 编的 16 位命令序号 seq。
- * 车对每条新命令只执行一次并回一条应答（PARAM_* 回 PARAM_VALUE，CMD_* 回 CMD_ACK，都带同一个 seq）；
- * PC 收不到应答就用同一个 seq 重发，车认出是重复（nrf_dedup_*）就只把上次的应答再发一遍、不再执行。
+ * 当前协议见 Docs/protocols/nrf-link.md §2–3。码表保留旧抓包的解释能力；
+ * 上行独立按预置启停白名单核验。共享测试向量位于 protocol/vectors/nrf_msgs.txt。
  *
  * 分层：无线包（本文件 nrf_pkt_*）⊃ 帧（与 MaixCAM2 链路相同的帧层 maix_link.h：AA 55 ver id seq len crc16）
  * ⊃ 消息（本文件 nrf_msg_*）。收发器把串口字节流切成 31 字节一包，PC 发来的一帧可能跨包，
@@ -31,9 +26,12 @@
 #define NRF_PKT_DATA_MAX (NRF_PKT_LEN - 1u)
 /** 帧层开销 9 字节（maix_link.h MAIX_OVERHEAD）；车发出的每帧都不超过一包，payload 最多 31 − 9 = 22 字节 */
 #define NRF_MSG_MAX_PAYLOAD 22u
+/** nrf-link.md §3.2：路线台架请求与应答各占一个静态射频包。 */
+#define NRF_ROUTE_LEN 22u
+#define NRF_PRESET_START 8u /**< 启动固件内置路线，旧协议从未使用此操作码。 */
+#define NRF_PRESET_STOP 9u  /**< 停止指定轮号。 */
 
-/** 消息编号（nrf-link.md §3）。0x10–0x1F 车→PC 遥测；0x20–0x2F PC→车 控制与调参（比赛模式全部丢弃）；
- *  0x30–0x3F 链路维护与测试 */
+/** 包含历史字段的编解码编号；无线受理范围由 nrf_msg_accept 单独限定。 */
 typedef enum
 {
     NRF_MSG_TLM_STATE = 0x10,   /**< 车→PC：模式、比赛已用时间、状态标志、链路计数、电压（v0.3 并入原 TLM_POWER） */
@@ -47,11 +45,15 @@ typedef enum
     NRF_MSG_CMD_SERVO = 0x22,   /**< PC→车：夹爪角度（仅调试模式；本批不接执行器） */
     NRF_MSG_CMD_MODE = 0x23,    /**< PC→车：切换测试模式（仅调试模式；本批不实现） */
     NRF_MSG_PARAM_SET = 0x24,   /**< PC→车：写一个参数（仅调试模式；本批只应答「未实现」） */
-    NRF_MSG_PING = 0x30,        /**< PC→车：测往返时间，任何模式都应答 */
+    NRF_MSG_PING = 0x30,        /**< PC→车：旧版测往返时间；当前无线拒绝 */
     NRF_MSG_PONG = 0x31,        /**< 车→PC：对 PING 的应答 */
     NRF_MSG_DIAG_SUB = 0x25, /**< 订阅命令：序号、流掩码、档位 */
     NRF_MSG_CMD_WHEELS = 0x26, /**< 仅调试：左右履带独立占空比与最大运行时长 */
     NRF_MSG_CMD_KEEP = 0x27,   /**< 仅调试：按运动序号续保，不可起动履带 */
+    NRF_MSG_ROUTE_REQUEST = 0x28, /**< 两种模式共用的预置启停请求。 */
+    NRF_MSG_TLM_ROUTE = 0x1E, /**< 路线阶段、原因及已封存轮号。 */
+    NRF_MSG_TLM_DTS = 0x1D, /**< 三向缓存距离，右、左、后。 */
+    NRF_MSG_ROUTE_REPLY = 0x1C,   /**< 启停受理结果，回显 op/tag/轮号。 */
     NRF_MSG_DIAG_IMU = 0x16, /**< 六轴样本：时标 µs、加速度 mg、角速度 mdps */
     NRF_MSG_DIAG_TOF_ROW = 0x17, /**< 同次采集的一行：帧序号、行号 0..7、距离 mm */
     NRF_MSG_DIAG_ENC = 0x18, /**< 只读编码器快照：时标 µs、A/B 通道累计计数 */
@@ -60,10 +62,6 @@ typedef enum
     NRF_MSG_TLM_HWT101 = 0x1b, /**< 车→PC：HWT101 最近有效的航向和 Z 轴角速度 */
     NRF_MSG_TEST_BURST = 0x32,  /**< 车→PC：吞吐量测试用的满长帧（`nrf burst` 命令触发，仅调试模式） */
 } nrf_msg_id_t;
-
-/** 控制与调参分区的首、末编号（含），比赛模式整段丢弃（nrf-link.md §3） */
-#define NRF_MSG_CTRL_FIRST 0x20u
-#define NRF_MSG_CTRL_LAST 0x2Fu
 
 /** TLM_STATE.flags 各位 */
 #define NRF_STATE_F_SELFTEST_FAIL 0x01u /**< 最近一次自检有失败项 */
@@ -93,7 +91,7 @@ typedef struct
     uint16_t tx_fail;    /**< 车发送失败（没收到 ACK）的包数（回绕） */
     uint16_t vbat_mv;    /**< 电池电压，mV（D157B 分压，devices/battery.h）；读失败为 0 */
     uint16_t v5_mv;      /**< 5 V 电压，mV；还没有测量通道，固定 0 */
-    uint16_t cmd_exec;   /**< 执行过的命令数（去重后，每个命令序号只算一次；回绕） */
+    uint16_t cmd_exec;   /**< 工作任务返回成功的请求计数（不含空口缓存重发，回绕） */
 } nrf_tlm_state_t;
 
 /** PING（0x30），6 字节 */
@@ -273,17 +271,50 @@ typedef struct
         nrf_diag_enc_t diag_enc;
         nrf_diag_health_t diag_health;
         nrf_diag_wdg_t diag_wdg;
+        struct {
+            uint32_t t_ms; /**< 快照时间，ms。 */
+            uint16_t mm[3]; /**< 右、左、后，mm；65535 表示无有效距离。 */
+        } dts;
+        struct {
+            uint32_t t_ms, run_id, archive_id; /**< 快照时间 ms、本轮和待归档轮号（0 表示无）。 */
+            uint8_t phase, reason, flags, archive_flags; /**< §3.1 的阶段、原因及实际执行/部分记录标志。 */
+            uint8_t media_state; /**< 记录服务报告的 TF 卡状态，见 §3.1。 */
+        } route_status;
         nrf_hwt101_t hwt101;
+        uint8_t route[NRF_ROUTE_LEN]; /**< 与路线任务交换的固定小端线路字节，布局见 §3.2。 */
         nrf_test_burst_t test_burst;
     } u;
 } nrf_msg_t;
+
+/** telemetry 独占。每个在途事务保存 op、tag、轮号；op 为零时该窗口空闲。 */
+typedef struct
+{
+    uint32_t cancelled_through; /**< 本次启动期间已收到 INVALID 的最大启动轮号。 */
+    uint8_t start[6], stop[6];  /**< 两路独立关联回执，终态可按任意顺序到达。 */
+    uint8_t reply[NRF_ROUTE_LEN]; /**< 最近成功的 START 回执，零初始化时没有缓存。 */
+} nrf_route_exchange_t;
+
+/** @brief 两个窗口任一等待执行结果时返回 true。仅 telemetry 任务调用。 */
+bool nrf_route_pending(const nrf_route_exchange_t *exchange);
+
+/** @brief 处理两种模式的启停请求，验证 22 字节请求后按事务身份合并重传。仅 telemetry 串行调用。
+ * @param exchange 当前窗口；@param request 线路请求；@param enqueue 非阻塞入队函数。
+ * @param reply 可写 22 字节；@return true 表示立即发送 reply，否则等已入队的任务完成。
+ */
+bool nrf_route_receive(nrf_route_exchange_t *exchange, const uint8_t request[NRF_ROUTE_LEN],
+                       bool (*enqueue)(const uint8_t *), uint8_t reply[NRF_ROUTE_LEN]);
+
+/** @brief 完成相应操作的在途请求，在射频发送之前记下结果；BUSY 留给相同请求稍后再试。
+ * @return true 表示完成当前请求，false 表示过时或不匹配的回执。
+ * @param exchange 已有在途请求的窗口；@param reply 从同一工作任务取得的 22 字节结果。仅 telemetry 调用。
+ */
+bool nrf_route_complete(nrf_route_exchange_t *exchange, const uint8_t reply[NRF_ROUTE_LEN]);
 
 /** nrf_msg_accept() 的结论 */
 typedef enum
 {
     NRF_RX_OK = 0,   /**< 合法的上行消息，*out 已填好，可以处理 */
-    NRF_RX_DENIED,   /**< 比赛模式把关拒绝（match_gate_nrf），没有解包 */
-    NRF_RX_UNKNOWN,  /**< 不是 PC→车方向的已定义编号 */
+    NRF_RX_DENIED,   /**< 启停白名单拒绝，不执行业务 */
     NRF_RX_BAD_LEN,  /**< payload 长度与定义不符 */
 } nrf_rx_verdict_t;
 
@@ -319,55 +350,11 @@ bool nrf_msg_unpack(uint8_t id, const uint8_t *p, size_t n, nrf_msg_t *out);
  * @param out  输出（只在返回 NRF_RX_OK 时有效）
  * @return 见 nrf_rx_verdict_t
  *
- * 把关在解包之前：比赛模式下除 PING 外的任何编号都直接 NRF_RX_DENIED（match_gate_nrf）。
- * 只接受 PC→车方向的编号（PING、PARAM_GET/SET、CMD_*）；车→PC 的编号算 NRF_RX_UNKNOWN。
+ * 开发与比赛仅接受预置启停。START 轮号非零，STOP 允许 0；两者保留位全零。
  * 纯函数，可重入。
  */
 nrf_rx_verdict_t nrf_msg_accept(run_mode_t mode, uint8_t id, const uint8_t *p, size_t n,
                                 nrf_msg_t *out);
-
-/** 命令去重状态：记住最近一条命令的序号和当时的应答（PC 是「发一条、等应答、再发下一条」，窗口 1 就够） */
-typedef struct
-{
-    bool valid;      /**< 收到过命令 */
-    uint16_t seq;    /**< 最近一条已执行命令的序号 */
-    nrf_msg_t reply; /**< 当时发出的应答（重复命令到来时原样再发） */
-} nrf_dedup_t;
-
-/**
- * @brief 取 PC→车命令的命令序号。
- * @param m   消息（nrf_msg_accept 返回 OK 的）
- * @param seq 输出序号
- * @return m 是带序号的命令（PARAM_GET/SET、CMD_*）返回 true；PING 等返回 false
- *
- * 纯函数，可重入。
- */
-bool nrf_msg_cmd_seq(const nrf_msg_t *m, uint16_t *seq);
-
-/**
- * @brief 清空去重状态（上电、链路重开时）。
- * @param d 去重状态
- */
-void nrf_dedup_init(nrf_dedup_t *d);
-
-/**
- * @brief 判断一条命令是不是新的。
- * @param d   去重状态
- * @param seq 命令序号
- * @return 新命令（要执行）返回 true；和上一条序号相同（PC 没收到应答而重发）返回 false，
- *         这时应把 d->reply 再发一遍、不再执行
- *
- * PC 每发一条新命令序号加 1，开机时序号从随机值开始（避免和车里记住的上一个序号碰巧相同）。纯函数，可重入。
- */
-bool nrf_dedup_is_new(const nrf_dedup_t *d, uint16_t seq);
-
-/**
- * @brief 记下刚执行完的命令序号和它的应答。
- * @param d     去重状态
- * @param seq   命令序号
- * @param reply 发出的应答
- */
-void nrf_dedup_store(nrf_dedup_t *d, uint16_t seq, const nrf_msg_t *reply);
 
 /**
  * @brief 把 1..31 字节有效数据装进一个 32 字节无线包：第 0 字节 = 长度，其余补 0。

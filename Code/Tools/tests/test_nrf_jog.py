@@ -11,69 +11,13 @@ import nrf_msg as nm
 import nrf_term as term
 
 
-def test_lost_jog_ack_never_retransmits() -> None:
-    """让 USB 收发器始终没有 ACK，捕获实际写出的带动力指令帧数。"""
-    class SilentRadio:
-        """离线串口边界，时间单位秒。"""
-        in_waiting = 0
-        writes = 0
-
-        def read(self, size: int) -> bytes:
-            """模拟串口等待，返回零字节。"""
-            time.sleep(.001)
-            return b""
-
-        def write(self, data: bytes) -> int:
-            """记录完整帧写入并返回其字节数。"""
-            self.writes += 1
-            return len(data)
-
-    radio = SilentRadio()
-    link = term.Link(radio)
-    try:
-        assert link.send_cmd(nm.CMD_WHEELS, -100, 100, 200) == (False, 1, None)
-        assert radio.writes == 1
-    finally:
-        link.close()
-
-
-@pytest.mark.parametrize("mid,fields", [(nm.CMD_KEEP, (1337,)), (nm.DIAG_SUB, (6, 2))])
-def test_retry_preserves_sequence_and_hard_deadline(mid: int, fields: tuple[int, ...],
-                                                    monkeypatch: pytest.MonkeyPatch) -> None:
-    """模拟超时及退避，以真实发送接口验证重试保持原序号，达到截止点后不会写出。"""
-    import threading
-    from types import SimpleNamespace
-    clock = SimpleNamespace(now=10.0)
-    def advance(seconds: float) -> None:
-        """模拟等待指定秒数。"""
-        clock.now += seconds
-    monkeypatch.setattr(term, "time", SimpleNamespace(monotonic=lambda: clock.now, sleep=advance))
-    link = object.__new__(term.Link)
-    link.lock = threading.Lock()
-    link.acks = {}
-    link.ack_event = SimpleNamespace(clear=lambda: None, wait=advance)
-    link.cmd_seq = 65535
-    link.monitor_debug_only = False
-    writes = []
-    def send(mid: int, seq: int, *fields: int) -> None:
-        """记录写出的逻辑序号、字段和截止点之前的时刻。"""
-        writes.append((clock.now, mid, seq, fields))
-    monkeypatch.setattr(link, "send", send)
-    deadline = clock.now + .210
-    assert link.send_cmd(mid, *fields, deadline=deadline) == (False, 3, None)
-    assert len(writes) == 3 and all(w[0] < deadline and w[1:] == (mid, 65535, fields) for w in writes)
-    assert clock.now <= deadline and link.cmd_seq == 0
-    writes.clear()
-    assert link.send_cmd(mid, *fields, deadline=clock.now) == (False, 0, None)
-    assert not writes
-    def confirm_second(mid: int, seq: int, *args: int) -> None:
-        """首发 ACK 丢失，再次发送后收到主控缓存的确认。"""
-        send(mid, seq, *args)
-        if len(writes) == 2:
-            link.acks[seq] = (nm.CMD_ACK, (seq, mid, 0))
-    monkeypatch.setattr(link, "send", confirm_second)
-    assert link.send_cmd(mid, *fields, deadline=clock.now + .22) == (True, 2, (1, mid, 0))
-    assert len(writes) == 2 and writes[0][1:] == writes[1][1:]
+@pytest.mark.parametrize("args", [["--jog", "100", "100"], ["--wheels", "100", "0", "100"]])
+def test_wireless_rejects_legacy_motion(args: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """旧的单次点动和双履带动作均在打开串口之前拒绝。"""
+    monkeypatch.setattr(sys, "argv", ["term", "--port", "unused", *args])
+    monkeypatch.setattr(term, "open_port", lambda *_: pytest.fail("unexpected port open"))
+    with pytest.raises(SystemExit):
+        term.main()
 
 
 @pytest.mark.parametrize("streams,mask,missing", [
@@ -83,7 +27,7 @@ def test_missing_sensor_prevents_movement(monkeypatch: pytest.MonkeyPatch, strea
                                          mask: int, missing: str, capsys: pytest.CaptureFixture[str]) -> None:
     """车仅上报编码器和状态，缺任一要求的传感器时不发动作，HWT 广播不占订阅位。"""
     from test_nrf_diag import Board
-    import nrf_jog as jog
+    from legacy_radio import nrf_jog as jog
     class NoGrid(Board):
         """支持轮控制协议版本 1，传感器边界保留编码器采样。"""
         def send_cmd(self, mid: int, *fields: int) -> tuple[bool, int, tuple[int, ...]]:
@@ -110,7 +54,7 @@ def test_movement_and_stop_require_fresh_tail(monkeypatch: pytest.MonkeyPatch, f
                                              capsys: pytest.CaptureFixture[str]) -> None:
     """实际运动后独立验证静止；末尾失联不能沿用已收过的静止值宣布成功。"""
     from test_nrf_diag import Board
-    import nrf_jog as jog
+    from legacy_radio import nrf_jog as jog
 
     class TrackBoard(Board):
         """确定性无线边界，模拟右轮计数增、左轮减和 5 Hz 的同帧点阵。"""
@@ -219,7 +163,14 @@ def test_movement_and_stop_require_fresh_tail(monkeypatch: pytest.MonkeyPatch, f
         assert "500 ms keepalive deadline elapsed" in output
 
 
-@pytest.mark.parametrize("duty,ms", [(301, 100), (50, 65536), (0, 30), (-301, 10), (1, 0)])
+@pytest.mark.parametrize("left,right", [(-800, 800), (800, -800)])
+def test_full_duty_range(left: int, right: int) -> None:
+    """正负端点均可用于有时限的双轮指令。"""
+    from legacy_radio.nrf_jog import valid_wheels
+    assert valid_wheels(left, right, 1)
+
+
+@pytest.mark.parametrize("duty,ms", [(801, 100), (50, 65536), (0, 30), (-801, 10), (1, 0)])
 def test_invalid_jog_is_rejected_before_opening_port(duty: int, ms: int, monkeypatch: pytest.MonkeyPatch) -> None:
     """越界、反向或半个停车命令均不得访问串口。"""
     monkeypatch.setattr(sys, "argv", ["nrf_term", "--port", "unused", "--jog", str(duty), str(ms)])
@@ -232,7 +183,7 @@ def test_invalid_jog_is_rejected_before_opening_port(duty: int, ms: int, monkeyp
 @pytest.mark.parametrize("duration_ms,counts", [(1, 2000), (250, 1)])
 def test_short_window_or_one_count_does_not_pass(duration_ms: int, counts: int) -> None:
     """短脉冲两端有位移但窗口无数据，或仅左右各抖一个计数，都不能宣称完整验收。"""
-    from nrf_jog import JogSamples, _report
+    from legacy_radio.nrf_jog import JogSamples, _report
     samples = JogSamples()
     for i in range(12):
         at = i / 10
@@ -248,7 +199,7 @@ def test_short_window_or_one_count_does_not_pass(duration_ms: int, counts: int) 
 def test_short_motion_with_recovered_tail_gap(missing: str | None,
                                               capsys: pytest.CaptureFixture[str]) -> None:
     """350 ms 前进后两轮已停稳；单流在 0.50 至 1.10 s 缺样，恢复后仍应标该流失败。"""
-    from nrf_jog import JogSamples, _report
+    from legacy_radio.nrf_jog import JogSamples, _report
     data = JogSamples()
     for tick in range(17):
         at = tick / 10
@@ -276,7 +227,7 @@ def test_short_motion_with_recovered_tail_gap(missing: str | None,
 def test_wheel_directions_and_stationary_side(left: int, right: int, wrong: bool, passed: bool,
                                              capsys: pytest.CaptureFixture[str]) -> None:
     """T7 的 A=右、B=左镜像映射；未驱动侧中途动过又回零同样不合格。"""
-    from nrf_jog import JogSamples, _report
+    from legacy_radio.nrf_jog import JogSamples, _report
     data = JogSamples()
     for tick in range(12):
         at = tick / 10

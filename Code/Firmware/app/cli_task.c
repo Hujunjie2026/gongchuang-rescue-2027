@@ -6,11 +6,13 @@
  * 回显会让每条命令出现两遍。用 PuTTY 等终端时请打开它的「本地回显」。
  */
 #include "cli_task.h"
+#include "run_archive_cmd.h"
 
 #include <inttypes.h>
 #include <string.h>
 
 #include "battery.h"
+#include "dts_task.h"
 #include "cli.h"
 #include "cmsis_os.h"
 #include "encoder.h"
@@ -53,9 +55,8 @@
 #define S_PER_HOUR 3600u
 #define S_PER_DAY 86400u
 
-/** 台架 motor 命令允许的最大占空比，单位 ‰（用户需求默认 ±300）。电机还没装车、只是固定或悬空，
- *  限在 30%：空载约 0.3 × 336 ≈ 100 rpm，敲错数字也不至于让电机甩脱夹具 */
-#define CLI_MOTOR_DUTY_MAX_PERMILLE 300
+/** 本轮有线台架测试与驱动共用占空比边界，单位 ‰。 */
+#define CLI_MOTOR_DUTY_MAX_PERMILLE MOTOR_TEST_MAX_PERMILLE
 /** motor 命令单次最长运行时间，单位 ms（用户需求）；到时由 TIM6 时基中断停车，见 devices/motor.h */
 #define CLI_MOTOR_MS_MAX 3000
 /** enc 命令测转速的时间窗，单位 ms（用户需求「最近 100 ms 的转速」） */
@@ -95,6 +96,7 @@ static cli_result_t cmd_mode(int argc, char *argv[]);
 /** 命令表（README §8）；min_args/max_args 不含命令名本身，参数个数由 cli_dispatch 先行检查。
  *  motor / stop / enc / bat 只供台架调试（README §8、Docs/tests/measurement-guide.md T10） */
 static const cli_cmd_t commands[] = {
+    {"archive", 2, 7, run_archive_cmd, "archive STATUS tag | EXPORT tag id offset64 count medium | COMMIT tag id size64 crc medium content (hex)"},
     {"help", 0, 0, cmd_help, "list commands"},
     {"ver", 0, 0, cmd_ver, "firmware version and build time"},
     {"uptime", 0, 0, cmd_uptime, "time since power-up (from TIM2 us timestamp)"},
@@ -122,6 +124,7 @@ static const cli_cmd_t commands[] = {
     {"top", 0, 1, sys_cmd_top, "top [ms]  per-task CPU %, min free stack, heap, reset cause (T15)"},
     {"hwt", 0, 2, sensor_cmd_hwt, "hwt [detect | read <ms> | rate200 | cal start|stop | zero | loopback]  HWT101 (untested, T5)"},
     {"mode", 0, 0, cmd_mode, "mode  show debug/match mode (start with KEY0)"},
+    {"dts", 0, 0, dts_cmd, "dts  latest right/left/rear range, age and errors"},
 };
 static const size_t command_count = sizeof commands / sizeof commands[0];
 

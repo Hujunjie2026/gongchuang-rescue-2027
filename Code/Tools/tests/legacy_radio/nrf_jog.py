@@ -8,13 +8,13 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import nrf_msg as nm
-from nrf_diag import Diagnostics, Grid, LEASE_RENEW_S, LEASE_S, PROFILES, STATE_WAIT_S, STREAMS, U32_HALF, U32_MASK
-from nrf_inertial import Coverage, FRESH_S, STREAM_IDS, InertialSamples
+from .nrf_diag import Diagnostics, Grid, LEASE_RENEW_S, LEASE_S, PROFILES, STATE_WAIT_S, STREAMS, U32_HALF, U32_MASK
+from .nrf_inertial import Coverage, FRESH_S, STREAM_IDS, InertialSamples
 
 if TYPE_CHECKING:
     from nrf_term import Link
 
-MAX_DUTY = 300   # 与有线电机测试共用的占空比上限，单位 ‰
+MAX_DUTY = 800   # PC 双轮点动与预装路径的占空比上限，单位 ‰
 MAX_MS = 65535   # 指令时限为 uint16，单位 ms
 CAP_WHEELS = 0x00F1  # 参数表，版本 1 对应独立双履带及失联停车
 KEEP_S = 0.15    # 保活间隔，秒
@@ -29,7 +29,7 @@ DEFAULT_STREAMS = frozenset({"enc", "tof"})
 
 
 def valid_wheels(left: int, right: int, duration_ms: int) -> bool:
-    """检查双轮 ±300‰、1..65535 ms 或全零停车；不访问硬件。"""
+    """检查双轮 ±800‰、1..65535 ms 或全零停车；不访问硬件。"""
     if left == right == 0:
         return duration_ms == 0
     return max(abs(left), abs(right)) <= MAX_DUTY and 1 <= duration_ms <= MAX_MS
@@ -181,7 +181,7 @@ def _motion_ack(link: Link, mid: int, fields: tuple[int, ...], cutoff: float, st
 
 def run_wheels(link: Link, left: int, right: int, duration_ms: int, *, require_tof: bool = True,
                require_streams: frozenset[str] | None = None) -> bool:
-    """主线程按 ±300‰ 和 1..65535 ms 测双轮，或传三个零停车。返回整步验收结果。
+    """主线程按 ±800‰ 和 1..65535 ms 测双轮，或传三个零停车。返回整步验收结果。
 
     显式通道须含 enc，可选 imu、hwt101、tof。省略时沿用 require_tof 的双轮/点阵选择。
     """

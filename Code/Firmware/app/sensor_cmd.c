@@ -6,6 +6,7 @@
  * （estimation/run_stats.h）。命令行优先级最低，偶尔漏掉一个样本不影响统计，只是多等一会儿。
  */
 #include "sensor_cmd.h"
+#include "sample_log.h"
 
 #include <inttypes.h>
 #include <string.h>
@@ -282,6 +283,8 @@ static cli_result_t tof_probe(uint32_t n, uint32_t period_ms)
         }
         else
         {
+            // 独占探测期间常驻任务暂停，这里是本帧唯一的成功采集点。
+            sample_log_capture(SAMPLE_TOF, t0 + us, mm, sizeof mm);
             ok++;
             max_us = us > max_us ? us : max_us;
             uint32_t b = 0;

@@ -46,11 +46,18 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 set(FW_USER_SOURCES
     app/app.c
     app/cli_task.c
+    app/run_archive_cmd.c
+    app/tf_archive.c
+    app/dts_task.c
     app/heartbeat.c
     app/i2c_cmd.c
     app/nrf_cmd.c
     app/nrf_diag.c
     app/params.c
+    app/route_test.c
+    app/route_runner.c
+    app/run_store.c
+    app/sample_log.c
     app/safety_task.c
     app/selftest.c
     app/sensor_cmd.c
@@ -73,6 +80,8 @@ set(FW_USER_SOURCES
     devices/battery_calc.c
     devices/bmi323.c
     devices/bmi323_calc.c
+    devices/dts_rear.c
+    devices/dts_uart.c
     devices/encoder.c
     devices/encoder_calc.c
     devices/hwt101.c
@@ -96,12 +105,17 @@ set(FW_USER_SOURCES
     safety/match_lock.c
     safety/wdg_monitor.c
     control/speed_pi.c
+    control/route_control.c
+    control/field5.c
+    control/route_feedback.c
 )
 
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
     ${FW_USER_SOURCES}
+    Middlewares/Third_Party/FatFs/src/ff.c
+    bsp/tf_disk.c
 )
 
 # 我方源码比 CubeMX 生成代码多开 -Wextra（未用参数、有无符号比较等），生成代码保持原样不受影响
@@ -110,6 +124,7 @@ set_source_files_properties(${FW_USER_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wext
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined include paths
+    Middlewares/Third_Party/FatFs/src
     app
     bsp
     devices

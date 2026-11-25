@@ -20,6 +20,11 @@
 
 #include "FreeRTOS.h"
 #include "stream_buffer.h"
+#include "task.h"
+#include <string.h>
+
+/** 单次等待上限（ms），使已阻塞的唯一读者在 ISR 重启失败且无新字节时仍能重试。 */
+#define UART_RX_RECHECK_MS 50u
 
 /** 一个串口实例的全部状态 */
 typedef struct
@@ -28,9 +33,14 @@ typedef struct
     uint8_t *dma_buf;            /**< DMA 循环接收缓冲区（静态分配） */
     uint16_t dma_size;           /**< dma_buf 长度（字节） */
     size_t stream_size;          /**< 流缓冲区大小（字节），启动时从 FreeRTOS 堆分配 */
-    StreamBufferHandle_t stream; /**< 中断 → 读取任务的流缓冲区；NULL 表示还没启动，中断里什么也不做 */
+    StreamBufferHandle_t stream; /**< 首次分配后保留，DMA 启动失败时复用 */
+    volatile bool started;       /**< DMA 启动成功后才接收回调，重启失败时允许任务重试 */
     volatile uint16_t last_pos;  /**< 上次已推进流缓冲区的位置，0..dma_size，只在该口的中断里修改 */
-    uart_rx_stats_t stats;       /**< 统计，只在中断里累加 */
+    uart_rx_stats_t stats;       /**< ISR 或任务临界区内更新 */
+    bool retry_pending;          /**< 仅错误回调启动失败才允许读者代为重试 */
+    bool gap_pending;            /**< 最近一次断点尚未越过 */
+    uint32_t gap_offset;         /**< 最近一次断点前累计入队字节数（模 2^32） */
+    uint32_t consumed;           /**< 唯一读者累计出队字节数，同一坐标系 */
 } rx_port_t;
 
 /*
@@ -50,11 +60,11 @@ static uint8_t dma_buf6[256];
 
 /** 实例表，按 uart_port_t 索引。流缓冲区大小：USART2 能缓住约 44 ms 的满速数据，其余口约 2–4 圈 DMA */
 static rx_port_t rx_ports[UART_PORT_COUNT] = {
-    [UART_PORT_1] = {NULL, dma_buf1, sizeof dma_buf1, 512u, NULL, 0, {0}},
-    [UART_PORT_2] = {NULL, dma_buf2, sizeof dma_buf2, 4096u, NULL, 0, {0}},
-    [UART_PORT_3] = {NULL, dma_buf3, sizeof dma_buf3, 1024u, NULL, 0, {0}},
-    [UART_PORT_4] = {NULL, dma_buf4, sizeof dma_buf4, 1024u, NULL, 0, {0}},
-    [UART_PORT_6] = {NULL, dma_buf6, sizeof dma_buf6, 1024u, NULL, 0, {0}},
+    [UART_PORT_1] = {.dma_buf = dma_buf1, .dma_size = sizeof dma_buf1, .stream_size = 512u},
+    [UART_PORT_2] = {.dma_buf = dma_buf2, .dma_size = sizeof dma_buf2, .stream_size = 4096u},
+    [UART_PORT_3] = {.dma_buf = dma_buf3, .dma_size = sizeof dma_buf3, .stream_size = 1024u},
+    [UART_PORT_4] = {.dma_buf = dma_buf4, .dma_size = sizeof dma_buf4, .stream_size = 1024u},
+    [UART_PORT_6] = {.dma_buf = dma_buf6, .dma_size = sizeof dma_buf6, .stream_size = 1024u},
 };
 
 /**
@@ -67,7 +77,7 @@ static rx_port_t rx_ports[UART_PORT_COUNT] = {
 static rx_port_t *find_port(const UART_HandleTypeDef *huart)
 {
     uart_port_t port;
-    if (!uart_port_from_handle(huart, &port) || rx_ports[port].stream == NULL)
+    if (!uart_port_from_handle(huart, &port) || !rx_ports[port].started)
     {
         return NULL;
     }
@@ -77,14 +87,41 @@ static rx_port_t *find_port(const UART_HandleTypeDef *huart)
 /**
  * @brief 启动（或重启）一个口的循环 DMA 接收。
  * @param p 实例
- * @return HAL_OK 表示成功
+ * @return DMA 启动成功返回 true
  *
- * 在任务里（首次启动）或该口的错误回调里（中断，重启）调用。
+ * 任务调用时须屏蔽优先级 5 的串口与 DMA 中断；同优先级的错误回调可直接调用。
  */
-static HAL_StatusTypeDef start_dma(rx_port_t *p)
+static bool start_dma(rx_port_t *p)
 {
-    p->last_pos = 0; // DMA 重启后从缓冲区开头写，位置记录同步归零
-    return HAL_UARTEx_ReceiveToIdle_DMA(p->huart, p->dma_buf, p->dma_size);
+    DMA_HandleTypeDef *dma = p->huart->hdmarx;
+    // 同时检查 HAL 所有权和硬件 EN；事务未结束时保留 DMA 写位置，由所有者继续。
+    if (p->huart->Instance == NULL || p->huart->RxState != HAL_UART_STATE_READY ||
+        dma == NULL || dma->Instance == NULL || dma->State != HAL_DMA_STATE_READY ||
+        (dma->Instance->CR & DMA_SxCR_EN) != 0u)
+    {
+        return false;
+    }
+    if (HAL_UARTEx_ReceiveToIdle_DMA(p->huart, p->dma_buf, p->dma_size) != HAL_OK)
+    {
+        return false;
+    }
+    p->last_pos = 0; // 新 DMA 从头写，调用方已与同口 RX 回调互斥。
+    p->started = true;
+    if (p->retry_pending)
+    {
+        p->stats.task_recoveries++;
+        p->retry_pending = false;
+    }
+    return true;
+}
+
+/** @brief 标记流中断点。p 为当前端口，仅在同优先级 ISR 或任务临界区内调用。 */
+static void mark_gap(rx_port_t *p)
+{
+    // 入队数 = 尝试推送数减未入队数；多次中断合并至最近断点，只交付其后的连续后缀。
+    p->gap_offset = p->stats.rx_bytes - p->stats.dropped_bytes;
+    p->gap_pending = true;
+    p->stats.gaps++;
 }
 
 /**
@@ -105,60 +142,144 @@ static void push_from_isr(rx_port_t *p, const uint8_t *data, size_t len, BaseTyp
     size_t sent = xStreamBufferSendFromISR(p->stream, data, len, woken);
     p->stats.rx_bytes += (uint32_t)len;
     p->stats.dropped_bytes += (uint32_t)(len - sent);
+    if (sent != len)
+    {
+        mark_gap(p); // 可入队的前缀在断点之前，余下字节已丢失。
+    }
 }
 
 bool uart_rx_start(uart_port_t port)
 {
     UART_HandleTypeDef *huart = uart_port_handle(port);
-    if (huart == NULL)
+    if (huart == NULL || huart->Instance == NULL || huart->hdmarx == NULL || huart->hdmarx->Instance == NULL)
     {
         return false; // 编号无效或该口没有在 .ioc 配置
     }
     rx_port_t *p = &rx_ports[port];
-    if (p->stream != NULL)
+    // 每口有唯一启动任务。只分配一次，HAL 暂忙或失败后继续使用同一缓冲区。
+    if (p->stream == NULL)
     {
-        return true; // 已经启动过
+        p->huart = huart;
+        p->stream = xStreamBufferCreate(p->stream_size, 1); // 收到一个字节即可唤醒读者
+        if (p->stream == NULL)
+        {
+            return false;
+        }
     }
-    p->huart = huart;
-    // 触发级别 1：收到 1 个字节就唤醒读者，命令行和链路解析都不会被攒批延迟
-    StreamBufferHandle_t sb = xStreamBufferCreate(p->stream_size, 1);
-    if (sb == NULL)
-    {
-        return false;
-    }
-    // 先把流缓冲区交给中断可见的变量，再启动 DMA，保证第一次中断到来时 stream 已就位
-    p->stream = sb;
-    return start_dma(p) == HAL_OK;
+    // 将 HAL 启动与状态发布放在同一临界区，避免首个 IDLE 或错误回调抢先读到旧状态。
+    taskENTER_CRITICAL();
+    bool ready = p->started || start_dma(p);
+    taskEXIT_CRITICAL();
+    return ready;
 }
 
 bool uart_rx_set_baud(uart_port_t port, uint32_t baud)
 {
+    // 已分配流的端口允许重新配置，前次 HAL 初始化失败时也能在这里恢复。
     if ((unsigned)port >= UART_PORT_COUNT || rx_ports[port].stream == NULL)
     {
         return false;
     }
     rx_port_t *p = &rx_ports[port];
+    // 配置期间忽略旧传输的回调，避免 ISR 在中止或改波特率时重新启动 DMA。
+    taskENTER_CRITICAL();
+    p->started = false;
+    p->retry_pending = false;
+    mark_gap(p);
+    taskEXIT_CRITICAL();
     // 先停收发（阻塞式中止，DMA 也停），再按新波特率重新初始化外设（已初始化过，HAL_UART_Init 不会重做 MspInit）
-    (void)HAL_UART_Abort(p->huart);
+    if (HAL_UART_Abort(p->huart) != HAL_OK)
+    {
+        return false;
+    }
     p->huart->Init.BaudRate = baud;
     if (HAL_UART_Init(p->huart) != HAL_OK)
     {
         return false;
     }
     // 旧波特率下收到的字节没有意义，清掉；调用方是唯一读者，此刻没有在等，可以复位流缓冲区
+    taskENTER_CRITICAL();
     (void)xStreamBufferReset(p->stream);
-    return start_dma(p) == HAL_OK;
+    p->consumed = p->gap_offset;
+    taskEXIT_CRITICAL();
+    return uart_rx_start(port);
 }
 
 size_t uart_rx_read(uart_port_t port, uint8_t *buf, size_t cap, uint32_t timeout_ms)
 {
-    // 该口没启动成功时不能去等一个不存在的流缓冲区；调用方会把 0 当作「没有数据」
-    if ((unsigned)port >= UART_PORT_COUNT || rx_ports[port].stream == NULL)
+    return uart_rx_read_with_gap(port, buf, cap, timeout_ms, NULL);
+}
+
+/** @brief 有界等待并按本次交付位置报告缺口；参数及唯一读者约束见 uart_rx.h。 */
+size_t uart_rx_read_with_gap(uart_port_t port, uint8_t *buf, size_t cap, uint32_t timeout_ms, bool *gap)
+{
+    if (gap != NULL)
+    {
+        *gap = false;
+    }
+    if ((unsigned)port >= UART_PORT_COUNT || rx_ports[port].stream == NULL || buf == NULL || cap == 0u)
     {
         return 0;
     }
-    TickType_t ticks = (timeout_ms == UINT32_MAX) ? portMAX_DELAY : pdMS_TO_TICKS(timeout_ms);
-    return xStreamBufferReceive(rx_ports[port].stream, buf, cap, ticks);
+    rx_port_t *p = &rx_ports[port];
+    const TickType_t begin = xTaskGetTickCount();
+    const TickType_t budget = (TickType_t)((uint64_t)timeout_ms * configTICK_RATE_HZ / 1000u);
+    const TickType_t slice = pdMS_TO_TICKS(UART_RX_RECHECK_MS);
+    for (;;)
+    {
+        // 每次仅恢复本口已明确中止的接收；流分配、波特率配置均由显式入口负责。
+        taskENTER_CRITICAL();
+        if (!p->started && !p->retry_pending)
+        {
+            taskEXIT_CRITICAL();
+            return 0; // 首次显式启动或重配置未完成，不接管其他所有者。
+        }
+        if (p->retry_pending)
+        {
+            (void)start_dma(p);
+        }
+        taskEXIT_CRITICAL();
+        TickType_t wait = slice;
+        if (timeout_ms != UINT32_MAX)
+        {
+            const TickType_t elapsed = xTaskGetTickCount() - begin;
+            const TickType_t left = elapsed < budget ? budget - elapsed : 0;
+            if (left < wait)
+            {
+                wait = left;
+            }
+        }
+        size_t n = xStreamBufferReceive(p->stream, buf, cap, wait);
+        size_t skip = 0;
+        bool crossed = false;
+        // 复制期间也可能发生错误；以最新断点剔除旧前缀，防止一次返回拼接两代数据。
+        taskENTER_CRITICAL();
+        if (p->gap_pending)
+        {
+            const uint32_t old = p->gap_offset - p->consumed;
+            skip = old < n ? old : n;
+            if (old <= n)
+            {
+                crossed = true;
+                p->gap_pending = false;
+            }
+        }
+        p->consumed += (uint32_t)n;
+        taskEXIT_CRITICAL();
+        if (gap != NULL)
+        {
+            *gap = crossed;
+        }
+        if (skip != 0 && skip < n)
+        {
+            memmove(buf, buf + skip, n - skip);
+        }
+        if (n > skip || (gap != NULL && crossed) ||
+            (timeout_ms != UINT32_MAX && xTaskGetTickCount() - begin >= budget))
+        {
+            return n - skip;
+        }
+    }
 }
 
 void uart_rx_get_stats(uart_port_t port, uart_rx_stats_t *out)
@@ -168,7 +289,9 @@ void uart_rx_get_stats(uart_port_t port, uart_rx_stats_t *out)
         *out = (uart_rx_stats_t){0};
         return;
     }
+    taskENTER_CRITICAL();
     *out = rx_ports[port].stats;
+    taskEXIT_CRITICAL();
 }
 
 void uart_rx_on_event_from_isr(UART_HandleTypeDef *huart, uint16_t pos)
@@ -232,6 +355,8 @@ void uart_rx_on_error_from_isr(UART_HandleTypeDef *huart)
     if (huart->RxState == HAL_UART_STATE_READY)
     {
         p->stats.restarts++;
-        start_dma(p);
+        p->started = false;
+        mark_gap(p);
+        p->retry_pending = !start_dma(p);
     }
 }

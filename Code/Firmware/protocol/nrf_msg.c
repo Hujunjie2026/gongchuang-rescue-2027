@@ -22,6 +22,9 @@ static size_t msg_len(uint8_t id)
 {
     switch (id)
     {
+        case NRF_MSG_ROUTE_REQUEST:
+        case NRF_MSG_ROUTE_REPLY:
+            return NRF_ROUTE_LEN; /* §3.2 两个方向都占满一包。 */
         case NRF_MSG_DIAG_SUB:
             return 4u; // 订阅命令：序号、流掩码、档位
         case NRF_MSG_DIAG_IMU:
@@ -34,6 +37,10 @@ static size_t msg_len(uint8_t id)
             return 17u; // 传感器健康：时标 ms、在线位、错误累计、样本年龄 ms
         case NRF_MSG_DIAG_WDG:
             return 16u; // 任务健康：时标 ms、按枚举顺序的任务年龄 ms
+        case NRF_MSG_TLM_ROUTE:
+            return 17u;
+        case NRF_MSG_TLM_DTS:
+            return 10u; // u32 时间 + 三路 u16 距离。
         case NRF_MSG_TLM_HWT101:
             return 10u; // u32 样本时间 ms、i16 航向 cdeg、i32 角速度 mdps
         case NRF_MSG_TLM_STATE:
@@ -122,6 +129,25 @@ size_t nrf_msg_pack(const nrf_msg_t *m, uint8_t *out, size_t cap)
     // 按字段表顺序逐个写入（偏移见各分支注释）
     switch (m->id)
     {
+        case NRF_MSG_ROUTE_REQUEST:
+        case NRF_MSG_ROUTE_REPLY:
+            memcpy(out, m->u.route, NRF_ROUTE_LEN); /* 路线任务直接使用约定的线路字节。 */
+            break;
+        case NRF_MSG_TLM_ROUTE:
+            put_u32(out, m->u.route_status.t_ms);
+            put_u32(out + 4, m->u.route_status.run_id);
+            put_u32(out + 8, m->u.route_status.archive_id);
+            out[12] = m->u.route_status.phase;
+            out[13] = m->u.route_status.reason;
+            out[14] = m->u.route_status.flags;
+            out[15] = m->u.route_status.archive_flags;
+            out[16] = m->u.route_status.media_state;
+            break;
+        case NRF_MSG_TLM_DTS:
+            put_u32(out, m->u.dts.t_ms);
+            for (unsigned i = 0; i < 3; ++i)
+                put_u16(out + 4 + 2 * i, m->u.dts.mm[i]);
+            break;
         case NRF_MSG_TLM_HWT101:
             put_u32(&out[0], m->u.hwt101.sample_ms);      // 时间戳小端，不使用主机结构体对齐
             put_u16(&out[4], (uint16_t)m->u.hwt101.yaw_cdeg); // 航向以补码保留负角度
@@ -266,6 +292,25 @@ bool nrf_msg_unpack(uint8_t id, const uint8_t *p, size_t n, nrf_msg_t *out)
     out->id = id;
     switch (id)
     {
+        case NRF_MSG_ROUTE_REQUEST:
+        case NRF_MSG_ROUTE_REPLY:
+            memcpy(out->u.route, p, NRF_ROUTE_LEN); /* 此处已严格检查 22 字节长度。 */
+            break;
+        case NRF_MSG_TLM_ROUTE:
+            out->u.route_status.t_ms = get_u32(p);
+            out->u.route_status.run_id = get_u32(p + 4);
+            out->u.route_status.archive_id = get_u32(p + 8);
+            out->u.route_status.phase = p[12];
+            out->u.route_status.reason = p[13];
+            out->u.route_status.flags = p[14];
+            out->u.route_status.archive_flags = p[15];
+            out->u.route_status.media_state = p[16];
+            break;
+        case NRF_MSG_TLM_DTS:
+            out->u.dts.t_ms = get_u32(p);
+            for (unsigned i = 0; i < 3; ++i)
+                out->u.dts.mm[i] = get_u16(p + 4 + 2 * i);
+            break;
         case NRF_MSG_TLM_HWT101:
             out->u.hwt101.sample_ms = get_u32(&p[0]);        // 原样保留主控时间戳
             out->u.hwt101.yaw_cdeg = (int16_t)get_u16(&p[4]); // 恢复带符号的航向
@@ -397,84 +442,81 @@ bool nrf_msg_unpack(uint8_t id, const uint8_t *p, size_t n, nrf_msg_t *out)
     return true;
 }
 
+/** @brief 校验完整的 22 字节预置路线请求；轮号非零，余下 16 字节保留。 */
+static bool preset_request(const uint8_t *p)
+{
+    static const uint8_t reserved[16] = {0};
+    return (p[0] == NRF_PRESET_START || p[0] == NRF_PRESET_STOP) &&
+           (p[0] == NRF_PRESET_STOP || get_u32(p + 2) != 0u) && memcmp(p + 6, reserved, sizeof reserved) == 0;
+}
+
 nrf_rx_verdict_t nrf_msg_accept(run_mode_t mode, uint8_t id, const uint8_t *p, size_t n,
                                 nrf_msg_t *out)
 {
-    // 第 1 步：比赛模式把关，在解包之前（赛题禁止遥控；格式对不对都不看）
-    if (!match_gate_nrf(mode, id))
+    // 两种工作模式共用严格白名单，不经过旧人工控制闸门。
+    if ((mode != MODE_DEBUG && mode != MODE_MATCH) || id != NRF_MSG_ROUTE_REQUEST)
     {
         return NRF_RX_DENIED;
     }
-    // 第 2 步：只认 PC→车方向的编号；车→PC 的编号从 PC 发来就是异常
-    switch (id)
-    {
-        case NRF_MSG_DIAG_SUB:
-        case NRF_MSG_PING:
-        case NRF_MSG_PARAM_GET:
-        case NRF_MSG_PARAM_SET:
-        case NRF_MSG_CMD_DRIVE:
-        case NRF_MSG_CMD_WHEELS:
-        case NRF_MSG_CMD_KEEP:
-        case NRF_MSG_CMD_SERVO:
-        case NRF_MSG_CMD_MODE:
-            break;
-        default:
-            return NRF_RX_UNKNOWN;
-    }
-    // 第 3 步：长度必须正好符合定义
+    if (n != NRF_ROUTE_LEN || p == NULL)
+        return NRF_RX_BAD_LEN;
+    if (!preset_request(p))
+        return NRF_RX_DENIED;
     return nrf_msg_unpack(id, p, n, out) ? NRF_RX_OK : NRF_RX_BAD_LEN;
 }
 
-bool nrf_msg_cmd_seq(const nrf_msg_t *m, uint16_t *seq)
+/* 路线线序及状态码见 nrf-link.md §3.2。其余操作的参数和日志生命周期由 route_test 核验。 */
+enum { ROUTE_BUSY = 1, ROUTE_INVALID = 2, ROUTE_STATUS_OFFSET = 6 };
+
+bool nrf_route_pending(const nrf_route_exchange_t *exchange)
 {
-    // 每种命令的序号都在 payload 最前面，但在结构体里是不同的成员，逐个取
-    switch (m->id)
+    return exchange->start[0] || exchange->stop[0];
+}
+
+bool nrf_route_receive(nrf_route_exchange_t *exchange, const uint8_t request[NRF_ROUTE_LEN],
+                       bool (*enqueue)(const uint8_t *), uint8_t reply[NRF_ROUTE_LEN])
+{
+    bool stop = request[0] == NRF_PRESET_STOP;
+    uint8_t *pending = stop ? exchange->stop : exchange->start;
+    uint8_t status = ROUTE_BUSY;
+    if (!preset_request(request) || (!stop && get_u32(request + 2) <= exchange->cancelled_through))
+        status = ROUTE_INVALID;
+    else if (memcmp(request, pending, ROUTE_STATUS_OFFSET) == 0)
+        return false; // 重传只等待同一 op/tag/id 的结果。
+    else if (!stop && memcmp(request, exchange->reply, ROUTE_STATUS_OFFSET) == 0)
     {
-        case NRF_MSG_DIAG_SUB:
-            *seq = m->u.diag_sub.seq;
-            return true;
-        case NRF_MSG_PARAM_GET:
-            *seq = m->u.param_get.seq;
-            return true;
-        case NRF_MSG_PARAM_SET:
-            *seq = m->u.param_set.seq;
-            return true;
-        case NRF_MSG_CMD_DRIVE:
-            *seq = m->u.cmd_drive.seq;
-            return true;
-        case NRF_MSG_CMD_WHEELS:
-            *seq = m->u.cmd_wheels.seq; // 运动确认匹配原始请求
-            return true;
-        case NRF_MSG_CMD_KEEP:
-            *seq = m->u.cmd_keep.seq; // 续保包与原始动作使用各自的确认序号
-            return true;
-        case NRF_MSG_CMD_SERVO:
-            *seq = m->u.cmd_servo.seq;
-            return true;
-        case NRF_MSG_CMD_MODE:
-            *seq = m->u.cmd_mode.seq;
-            return true;
-        default:
-            return false;
+        memcpy(reply, exchange->reply, NRF_ROUTE_LEN);
+        return true;
     }
+    else if ((stop || !nrf_route_pending(exchange)) && enqueue(request))
+    {
+        // 所有新 STOP 都交给物理邮箱判断目标；它决定是否撤销 B 并产生独立的 B 终态。
+        memcpy(pending, request, ROUTE_STATUS_OFFSET);
+        return false;
+    }
+
+    memset(reply, 0, NRF_ROUTE_LEN);
+    memcpy(reply, request, ROUTE_STATUS_OFFSET);
+    reply[ROUTE_STATUS_OFFSET] = status;
+    return true;
 }
 
-void nrf_dedup_init(nrf_dedup_t *d)
+bool nrf_route_complete(nrf_route_exchange_t *exchange, const uint8_t reply[NRF_ROUTE_LEN])
 {
-    memset(d, 0, sizeof *d);
-}
-
-bool nrf_dedup_is_new(const nrf_dedup_t *d, uint16_t seq)
-{
-    // 还没收到过命令时一切都是新的；之后只有和上一条序号相同才算重复（PC 停等式发送，窗口 1）
-    return !d->valid || seq != d->seq;
-}
-
-void nrf_dedup_store(nrf_dedup_t *d, uint16_t seq, const nrf_msg_t *reply)
-{
-    d->valid = true;
-    d->seq = seq;
-    d->reply = *reply;
+    bool start = reply[0] == NRF_PRESET_START;
+    uint8_t *pending = start ? exchange->start : exchange->stop;
+    if (!pending[0] || memcmp(pending, reply, ROUTE_STATUS_OFFSET) != 0)
+        return false; // 迟到的回执不得改变任何其他事务。
+    if (start && reply[ROUTE_STATUS_OFFSET] == ROUTE_INVALID)
+    {
+        uint32_t id = get_u32(reply + 2);
+        if (id > exchange->cancelled_through)
+            exchange->cancelled_through = id;
+    }
+    if (start && reply[ROUTE_STATUS_OFFSET] == 0u)
+        memcpy(exchange->reply, reply, NRF_ROUTE_LEN); // 无线丢失回执时可重取。
+    pending[0] = 0;
+    return true;
 }
 
 size_t nrf_pkt_build(const uint8_t *data, size_t n, uint8_t pkt[NRF_PKT_LEN])

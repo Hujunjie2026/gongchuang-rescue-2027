@@ -70,6 +70,9 @@ bool params_load(void);
  */
 bool params_save(void);
 
+/** @brief 路线取得电机占用后、首次驱动前等待先前受理的参数擦写结束。只允许任务调用。 */
+void params_wait_store_idle(void);
+
 /**
  * @brief 恢复全部默认值（只改内存，要永久生效再 params_save）；重发次数等立即生效的参数随之生效。
  * @return 已恢复返回 true；进入比赛模式后保留原值，返回 false。

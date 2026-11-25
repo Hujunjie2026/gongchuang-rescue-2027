@@ -1,85 +1,38 @@
 /**
  * @file nrf_diag.c
- * @brief 单次/连续诊断调度；依据 Docs/protocols/nrf-link.md 的 v0.4 字段、租约和带宽预算。
+ * @brief 主动广播调度，带宽预算见 Docs/protocols/nrf-link.md §3.1。
  */
 #include "nrf_diag.h"
 
 #include <string.h>
 
 #include "encoder.h"
+#include "dts_task.h"
+#include "route_test.h"
+#include "sample_log.h"
 #include "safety_task.h"
 #include "sensors.h"
 #include "time_us.h"
 
-enum {
-    DIAG_IMU_MASK = 1u, DIAG_TOF_MASK = 2u, DIAG_ENC_MASK = 4u, DIAG_HEALTH_MASK = 8u,
-    DIAG_ALL_MASK = 15u, DIAG_STOP = 0u, DIAG_SNAPSHOT = 4u, DIAG_LEASE_MS = 3000u,
-    DIAG_ROW_WIDTH = 8u, DIAG_SLOT_MS = 2u, DIAG_MAX_FRAME_MS = 250u, DIAG_FRESH_PERIODS = 3u
-};
-enum { IMU, TOF, ENC, HEALTH, WDG, STREAM_COUNT };
-static const uint8_t stream_masks[STREAM_COUNT] = {
-    DIAG_IMU_MASK, DIAG_TOF_MASK, DIAG_ENC_MASK, DIAG_HEALTH_MASK, DIAG_HEALTH_MASK};
-/** 单位 ms：每行一个档位，每列一个流；单张无数据时按点阵采样周期重试。 */
-static const uint16_t periods_ms[][STREAM_COUNT] = {
-    {100, 1000, 200, 1000, 1000}, {20, 200, 100, 1000, 1000},
-    {IMU_PERIOD_MS, TOF_PERIOD_MS, 100, 1000, 1000}, {0, TOF_PERIOD_MS, 0, 0, 0}};
+enum { DIAG_IMU_MASK = 1u, DIAG_TOF_MASK = 2u, DIAG_ROW_WIDTH = 8u,
+       DIAG_SLOT_MS = 2u, DIAG_MAX_FRAME_MS = 250u, DIAG_FRESH_PERIODS = 3u };
+enum { IMU, TOF, ENC, DTS, ROUTE, HEALTH, WDG, STREAM_COUNT };
+/** 两种模式共用固定上限；点阵每张占八包。单位 ms，见协议 §3.1。 */
+static const uint16_t periods_ms[STREAM_COUNT] = {50, 500, 100, 100, 200, 1000, 1000};
 _Static_assert(WDG_TASK_COUNT == NRF_DIAG_WDG_SLOTS, "watchdog wire slot count");
 _Static_assert(SEN0628_ZONES_8X8 == DIAG_ROW_WIDTH * DIAG_ROW_WIDTH, "wire grid size");
 
-/** 任务私有的发送进度；调试租约和比赛固定流互斥，切换时不保留冻结行。 */
+/** 任务私有的发送进度；链路重开时丢弃残帧。 */
 static struct {
-    bool match_stream;
-    uint8_t mask, profile, cursor, rows_left;
-    uint32_t renewed_ms, next_slot_ms, due_ms[STREAM_COUNT], imu_seq, frame_start_ms;
+    bool started;
+    uint8_t cursor, rows_left;
+    uint32_t next_slot_ms, due_ms[STREAM_COUNT], imu_seq, frame_start_ms;
     tof_frame_t frame;
 } sub;
 
 void nrf_diag_reset(void)
 {
     memset(&sub, 0, sizeof sub);
-}
-
-bool nrf_diag_active(uint32_t now_ms)
-{
-    // 比赛流没有可续租的调试会话；若复位返回调试模式，不沿用比赛进度。
-    if (sub.match_stream)
-    {
-        if (safety_mode() != MODE_MATCH)
-            nrf_diag_reset();
-        return false;
-    }
-    // 系统节拍无符号相减允许回绕；一旦看见比赛模式即销毁订阅。
-    if (sub.mask && (safety_mode() != MODE_DEBUG || now_ms - sub.renewed_ms >= DIAG_LEASE_MS))
-        nrf_diag_reset();
-    return sub.mask != 0u;
-}
-
-/** @brief 从当前节拍开始新调度并清掉旧帧；now_ms 可回绕，限 telemetry 任务。 */
-static void start_schedule(uint32_t now_ms)
-{
-    nrf_diag_reset();
-    sub.next_slot_ms = now_ms;
-    for (unsigned i = 0; i < STREAM_COUNT; i++)
-        sub.due_ms[i] = now_ms;
-}
-
-bool nrf_diag_configure(uint8_t mask, uint8_t profile, uint32_t now_ms)
-{
-    // 拒绝非法组合，而不是静默截断位图；避免一次坏请求破坏或续租现有流。
-    if (safety_mode() != MODE_DEBUG || mask > DIAG_ALL_MASK || profile > DIAG_SNAPSHOT ||
-        ((profile == DIAG_STOP) != (mask == 0u)) || (profile == DIAG_SNAPSHOT && mask != DIAG_TOF_MASK))
-        return false;
-
-    // 单张请求代表新的动作；命令重发由协议层按命令序号去重。连续同档续租保留进行中的点阵。
-    if (!nrf_diag_active(now_ms) || sub.mask != mask || sub.profile != profile || profile == DIAG_SNAPSHOT)
-    {
-        // 立即允许所有流首发；从当前时刻起算才能正确处理开机数周后的首次订阅。
-        start_schedule(now_ms);
-    }
-    sub.mask = mask;
-    sub.profile = profile;
-    sub.renewed_ms = now_ms;
-    return true;
 }
 
 /** @brief 已知年龄截到 0..65534 ms；65535 单独保留给未知。纯函数，可重入。 */
@@ -172,6 +125,24 @@ static bool make_packet(unsigned index, uint32_t now_ms, nrf_msg_t *out)
         out->u.diag_enc = (nrf_diag_enc_t){time_us(), counts[MOTOR_A], counts[MOTOR_B]};
         return true;
     }
+    case ROUTE:
+    {
+        route_status_t s = route_test_status();
+        out->id = NRF_MSG_TLM_ROUTE;
+        out->u.route_status.t_ms = s.sample_ms;
+        out->u.route_status.run_id = s.run_id;
+        out->u.route_status.archive_id = s.archive_id;
+        out->u.route_status.phase = s.phase;
+        out->u.route_status.reason = s.reason;
+        out->u.route_status.flags = s.flags;
+        out->u.route_status.archive_flags = s.archive_flags;
+        out->u.route_status.media_state = sample_log_media_state(); // 只读快照，不探卡。
+        return true;
+    }
+    case DTS:
+        out->id = NRF_MSG_TLM_DTS;
+        out->u.dts.t_ms = dts_snapshot_mm(out->u.dts.mm);
+        return true;
     case HEALTH:
         out->id = NRF_MSG_DIAG_HEALTH;
         health_packet(now_ms, &out->u.diag_health);
@@ -191,26 +162,34 @@ static bool make_packet(unsigned index, uint32_t now_ms, nrf_msg_t *out)
 }
 
 /** @brief 按当前调度取一包；now_ms 为系统毫秒，out 非空；限 telemetry 任务调用。 */
-static bool next_scheduled(uint32_t now_ms, nrf_msg_t *out)
+bool nrf_diag_next(uint32_t now_ms, nrf_msg_t *out)
 {
+    if (!out)
+        return false;
+    if (!sub.started)
+    {
+        // 用当前 tick 建立基准，包括首次调度恰逢计数器回绕的情形。
+        sub.started = true;
+        sub.next_slot_ms = now_ms;
+        for (unsigned i = 0; i < STREAM_COUNT; ++i)
+            sub.due_ms[i] = now_ms;
+    }
     // 同一时隙内即使 IRQ 多次唤醒也只发一包。
     if ((int32_t)(now_ms - sub.next_slot_ms) < 0)
         return false;
-    // 连续流遇长期阻塞时放弃残帧；单次请求保留原始完整快照直至租约结束。
-    if (sub.rows_left && sub.profile != DIAG_SNAPSHOT && now_ms - sub.frame_start_ms >= DIAG_MAX_FRAME_MS)
+    // 长期阻塞后放弃剩余行，优先交付新帧。
+    if (sub.rows_left && now_ms - sub.frame_start_ms >= DIAG_MAX_FRAME_MS)
         sub.rows_left = 0;
     for (unsigned n = 0; n < STREAM_COUNT; n++)
     {
         unsigned i = (sub.cursor + n) % STREAM_COUNT;
-        if (!(sub.mask & stream_masks[i])) // 未订阅的传感器不产生读锁或数据复制。
-            continue;
         if (i != TOF || !sub.rows_left)
         {
             // 从最近的到期相位跨到将来；漏掉的传感器周期不堆成突发重发。
             int32_t late = (int32_t)(now_ms - sub.due_ms[i]);
             if (late < 0)
                 continue;
-            uint32_t period = periods_ms[sub.profile - 1u][i];
+            uint32_t period = periods_ms[i];
             sub.due_ms[i] = now_ms + period - (uint32_t)late % period;
         }
         // 优先顺序从上次成功的流之后开始，即使点阵每行随时就绪也不会饿死其他流。
@@ -218,30 +197,8 @@ static bool next_scheduled(uint32_t now_ms, nrf_msg_t *out)
         {
             sub.cursor = (uint8_t)((i + 1u) % STREAM_COUNT);
             sub.next_slot_ms = now_ms + DIAG_SLOT_MS;
-            if (sub.profile == DIAG_SNAPSHOT && !sub.rows_left)
-                nrf_diag_reset();
             return true;
         }
     }
     return false;
-}
-
-bool nrf_diag_next(uint32_t now_ms, nrf_msg_t *out)
-{
-    return out && nrf_diag_active(now_ms) && next_scheduled(now_ms, out);
-}
-
-bool nrf_match_next(uint32_t now_ms, nrf_msg_t *out)
-{
-    // 比赛状态由本机锁决定；此入口不接收电脑的掩码、档位或续租。
-    if (!out || safety_mode() != MODE_MATCH)
-        return false;
-    if (!sub.match_stream)
-    {
-        start_schedule(now_ms); // 丢弃入赛前的订阅、分片和截止时间
-        sub.match_stream = true;
-        sub.mask = DIAG_TOF_MASK | DIAG_ENC_MASK;
-        sub.profile = 2u; // 固定用中档预算：点阵 200 ms/张，双编码器 100 ms/次
-    }
-    return next_scheduled(now_ms, out);
 }

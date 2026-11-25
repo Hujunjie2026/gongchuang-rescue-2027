@@ -2,7 +2,7 @@
  * @file i2c_bus.h
  * @brief I²C1 / I²C2 主机收发的薄封装：每条总线一把互斥锁、中断方式收发、出错自动恢复总线。模块前缀 i2c_bus_。
  *
- * 依据：Docs/hardware/pinmap.md §2：I²C1 = PB6 SCL / PB7 SDA（BMI323，以后加 DTS6012M 后），
+ * 依据：Docs/hardware/pinmap.md §2：I²C1 = PB6 SCL / PB7 SDA（BMI323 独占），
  * I²C2 = PB10 SCL / PB11 SDA（SEN0628 独占）；I²C1 400 kHz，I²C2 100 kHz（模块上拉 10 kΩ + 电平转换，400 kHz 上升沿不够，
  * pinmap.md §2；Firmware.ioc，i2c.c）。
  * pinmap §3 给 I²C1/I²C2 的接收预留了 DMA1 S0/S3，但 .ioc 里还没开；目前单次最多 32 字节，

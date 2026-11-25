@@ -1,0 +1,14 @@
+[
+  {"wheels": [800, 800, 3500], "turn_cdeg": 0},
+  {"wheels": [800, 800, 4000], "turn_cdeg": 6500},
+  {"wheels": [800, 800, 3500], "turn_cdeg": -3500},
+  {"wheels": [800, 800, 4500], "turn_cdeg": 7500},
+  {"wheels": [800, 800, 3500], "turn_cdeg": 0},
+  {"wheels": [800, 800, 4500], "turn_cdeg": 7500},
+  {"wheels": [800, 800, 3500], "turn_cdeg": 0},
+  {"wheels": [800, 800, 4000], "turn_cdeg": 6500},
+  {"wheels": [800, 800, 3500], "turn_cdeg": -3500},
+  {"wheels": [800, 800, 4500], "turn_cdeg": 7500},
+  {"wheels": [800, 800, 3500], "turn_cdeg": 0},
+  {"wheels": [800, 800, 4500], "turn_cdeg": 7500}
+]

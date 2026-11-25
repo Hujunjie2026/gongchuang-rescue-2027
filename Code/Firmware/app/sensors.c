@@ -6,6 +6,7 @@
  * 在线时连续 SENSOR_FAIL_LIMIT 次失败回到离线。数据和统计在一把互斥锁下发布。
  */
 #include "sensors.h"
+#include "sample_log.h"
 
 #include <string.h>
 
@@ -164,7 +165,6 @@ static void retry_wait(wdg_task_t task, uint32_t tries)
 static void imu_task(void *argument)
 {
     (void)argument;
-    bmi323_raw_t prev = {0};
     bool logged_offline = false;
     uint32_t tries = 0;
 
@@ -199,6 +199,8 @@ static void imu_task(void *argument)
         set_state(&imu_st, SENSOR_ONLINE);
 
         // 在线：按周期读取；连续失败到上限就回离线
+        bmi323_raw_t prev = {0};
+        bool have_prev = false; // 每次重新配置后，从第一笔成功读取建立比较基准。
         uint32_t fails = 0;
         uint32_t next = osKernelGetTickCount();
         while (fails < SENSOR_FAIL_LIMIT)
@@ -211,10 +213,13 @@ static void imu_task(void *argument)
             uint32_t t1 = time_us();
             if (r == I2C_BUS_OK)
             {
+                _Static_assert(sizeof raw == 12, "BMI raw XYZ layout");
+                sample_log_capture(SAMPLE_BMI, t1, &raw, sizeof raw);
                 fails = 0;
-                // 6 个轴全部不变才算重复：静止时噪声也会让最低位跳动，真正一样说明板载 MCU 没刷新
-                bool dup = memcmp(&raw, &prev, sizeof raw) == 0;
+                // 只比较本次上线后连续读到的六轴值，相同值也可能来自两次独立采样。
+                bool dup = have_prev && memcmp(&raw, &prev, sizeof raw) == 0;
                 prev = raw;
+                have_prev = true;
                 osMutexAcquire(data_lock, osWaitForever);
                 imu_pub.seq++;
                 imu_pub.t_us = t1;
@@ -268,6 +273,8 @@ static void tof_publish(const uint16_t mm[SEN0628_ZONES_8X8], uint32_t t0, uint3
     tof_pub.t_us = t1;
     note_read(&tof_st, t1 - t0, dup);
     osMutexRelease(data_lock);
+    // 首次成功读及后续读共用此入口。
+    sample_log_capture(SAMPLE_TOF, t1, mm, sizeof tof_pub.mm);
 }
 
 /**

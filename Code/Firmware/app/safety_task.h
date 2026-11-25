@@ -1,6 +1,6 @@
 /**
  * @file safety_task.h
- * @brief safety 任务：目前负责一键启动（KEY0 轮询 + 比赛模式锁），并对外提供当前运行模式。模块前缀 safety_。
+ * @brief safety 任务：1 ms 轮询 KEY0 启动与 KEY1 优先停车，发布首次实体启动锁存状态。
  *
  * 依据：Docs/plan/system-design.md §9（比赛模式忽略一切人工控制指令）、§10（safety 任务，优先级「高」）；
  * Docs/hardware/pinmap.md（一键启动 = KEY0 PB9，按下接 GND，GPIO 轮询 ≥ 1 kHz，软件消抖）。
@@ -8,8 +8,7 @@
  *
  * 进入比赛模式时本任务做三件事（只做一次）：
  *   1. 记下启动时刻（比赛计时起点）；
- *   2. 两路电机滑行，并让电机驱动从此拒绝人工指令（motor_lock_manual）：调试模式下还在执行的
- *      motor 命令不能延续到比赛中；
+ *   2. 锁住人工电机入口，向预置路线投递本地 START；保留已认领的自主路线；
  *   3. 把调试中可能被关掉的 MaixCAM2 链路和 nRF 链路重新打开（vlink off、nrf off 只用于台架）。
  *
  * 命令行把关（safety_cli_gate）是「先查模式、再执行」，查完到执行之间可能恰好切换到比赛模式。

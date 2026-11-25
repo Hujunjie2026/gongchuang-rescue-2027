@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import nrf_inertial as inertial
+from legacy_radio import nrf_inertial as inertial
 import nrf_msg as nm
 from test_nrf_diag import Board
 

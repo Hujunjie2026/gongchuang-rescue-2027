@@ -153,15 +153,15 @@ void test_long_hold_starts_on_release(void)
     TEST_ASSERT_EQUAL_INT(1, feed(false, MATCH_KEY_RELEASE_MS));
 }
 
-/** @brief 进入比赛模式后再怎么按键都保持比赛模式，也不再报告进入。 */
+/** @brief 每次完整按放只提交一次 START，比赛锁始终保持。 */
 void test_match_is_sticky_against_any_key_activity(void)
 {
     feed(false, MATCH_KEY_ARM_MS);
     feed(true, 100);
     feed(false, MATCH_KEY_RELEASE_MS);
-    // 再按几轮键：一直是比赛模式，也不再返回 true
+    // 下一次独立按放仍可请求启动，运行中的去重由路线所有者处理。
     TEST_ASSERT_EQUAL_INT(0, feed(true, 500));
-    TEST_ASSERT_EQUAL_INT(0, feed(false, 500));
+    TEST_ASSERT_EQUAL_INT(1, feed(false, 500));
     TEST_ASSERT_EQUAL_INT(0, feed(true, 500));
     TEST_ASSERT_EQUAL(MODE_MATCH, m.mode);
 }
@@ -177,6 +177,23 @@ void test_invalid_stage_cannot_start_on_release(void)
 }
 
 /* ---------- 命令行把关 ---------- */
+
+/** @brief 按住启动再按停止、停止触点反弹和长按均不能在松手时补发旧 START。 */
+static void test_stop_dominates_start_and_release_bounce(void)
+{
+    arm_and_press();
+    TEST_ASSERT_TRUE(match_lock_stop_sample(&m, true));
+    TEST_ASSERT_EQUAL_INT(0, feed(false, MATCH_KEY_RELEASE_MS));
+    for (unsigned i = 1; i < MATCH_KEY_RELEASE_MS; ++i)
+        TEST_ASSERT_TRUE(match_lock_stop_sample(&m, false));
+    TEST_ASSERT_TRUE(match_lock_stop_sample(&m, true));
+    for (unsigned i = 1; i < MATCH_KEY_RELEASE_MS; ++i)
+        TEST_ASSERT_TRUE(match_lock_stop_sample(&m, false));
+    TEST_ASSERT_FALSE(match_lock_stop_sample(&m, false));
+    TEST_ASSERT_EQUAL_INT(0, feed(true, MATCH_KEY_PRESS_MS));
+    arm_and_press();
+    TEST_ASSERT_TRUE(match_lock_key_sample(&m, false));
+}
 
 /**
  * @brief 用最多 3 个词调用 match_gate_cli；argc 按非 NULL 的词数计算（w1 为 NULL 时忽略 w2）。
@@ -210,6 +227,8 @@ void test_cli_match_allows_read_only_queries(void)
     TEST_ASSERT_TRUE(gate(MODE_MATCH, "bat", NULL, NULL));
     TEST_ASSERT_TRUE(gate(MODE_MATCH, "mode", NULL, NULL));
     TEST_ASSERT_TRUE(gate(MODE_MATCH, "vlink", NULL, NULL));
+    TEST_ASSERT_TRUE(gate(MODE_MATCH, "dts", NULL, NULL));
+    TEST_ASSERT_FALSE(gate(MODE_MATCH, "dts", "start", NULL));
     TEST_ASSERT_TRUE(gate(MODE_MATCH, "nrf", NULL, NULL));
 }
 
@@ -248,36 +267,6 @@ void test_cli_match_denies_unknown_and_prefix_lookalikes(void)
     TEST_ASSERT_FALSE(gate(MODE_MATCH, "", NULL, NULL));
 }
 
-/* ---------- nRF 把关 ---------- */
-
-/** @brief 调试模式放行所有 nRF 消息。 */
-void test_nrf_debug_allows_all(void)
-{
-    TEST_ASSERT_TRUE(match_gate_nrf(MODE_DEBUG, NRF_MSG_PARAM_SET));
-    TEST_ASSERT_TRUE(match_gate_nrf(MODE_DEBUG, NRF_MSG_CMD_DRIVE));
-    TEST_ASSERT_TRUE(match_gate_nrf(MODE_DEBUG, NRF_MSG_PING));
-}
-
-/** @brief 比赛模式丢弃 0x20–0x2F 整段（含未分配编号）。 */
-void test_nrf_match_drops_whole_control_range(void)
-{
-    // nrf-link.md §3：0x20–0x2F 全部丢弃，包括还没分配的编号
-    for (unsigned id = 0x20; id <= 0x2F; id++)
-    {
-        TEST_ASSERT_FALSE_MESSAGE(match_gate_nrf(MODE_MATCH, (uint8_t)id), "0x20-0x2F must drop");
-    }
-}
-
-/** @brief 比赛模式只放行 PING；遥测编号、未知编号都丢弃。 */
-void test_nrf_match_allows_only_ping(void)
-{
-    TEST_ASSERT_TRUE(match_gate_nrf(MODE_MATCH, NRF_MSG_PING));
-    // 遥测编号是车发给 PC 的，PC 发来就是异常，同样丢弃；未知编号丢弃
-    TEST_ASSERT_FALSE(match_gate_nrf(MODE_MATCH, NRF_MSG_TLM_STATE));
-    TEST_ASSERT_FALSE(match_gate_nrf(MODE_MATCH, 0x00));
-    TEST_ASSERT_FALSE(match_gate_nrf(MODE_MATCH, 0xFF));
-}
-
 /** @brief 运行全部测试。 */
 int main(void)
 {
@@ -294,13 +283,11 @@ int main(void)
     RUN_TEST(test_long_hold_starts_on_release);
     RUN_TEST(test_match_is_sticky_against_any_key_activity);
     RUN_TEST(test_invalid_stage_cannot_start_on_release);
+    RUN_TEST(test_stop_dominates_start_and_release_bounce);
     RUN_TEST(test_cli_debug_allows_everything);
     RUN_TEST(test_cli_match_allows_read_only_queries);
     RUN_TEST(test_cli_match_denies_control_and_state_changes);
     RUN_TEST(test_cli_match_denies_query_commands_with_arguments);
     RUN_TEST(test_cli_match_denies_unknown_and_prefix_lookalikes);
-    RUN_TEST(test_nrf_debug_allows_all);
-    RUN_TEST(test_nrf_match_drops_whole_control_range);
-    RUN_TEST(test_nrf_match_allows_only_ping);
     return UNITY_END();
 }

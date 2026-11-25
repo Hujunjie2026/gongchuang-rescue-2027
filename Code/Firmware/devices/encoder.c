@@ -16,6 +16,8 @@
  *     约 10 倍余量，最高转速、两相相位不均时也不会丢计数。档位再往上，余量随之变小。
  */
 #include "encoder.h"
+#include "sample_log.h"
+#include "time_us.h"
 
 #include <stdbool.h>
 
@@ -105,4 +107,7 @@ void encoder_tick_1ms(void)
         // 无符号累加：总数回绕时行为有定义（有符号溢出是未定义行为）
         encoder_total[i] += (uint32_t)delta;
     }
+    // 记录本次 1 ms 配对计数；中断只做有界内存复制，不调用 RTOS 和 Flash。
+    const uint32_t counts[2] = {encoder_total[MOTOR_A], encoder_total[MOTOR_B]};
+    sample_log_capture(SAMPLE_ENCODER, time_us(), counts, sizeof counts);
 }
