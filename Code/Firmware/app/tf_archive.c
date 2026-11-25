@@ -717,31 +717,6 @@ static bool select_default(void)
 
 uint32_t tf_archive_watermark(void) { return have_catalog ? meta.high_id : 0; }
 
-/** @brief 兼容曾先发布 GCARCH02 OPEN 再分配目录的版本。未取得任何清单的首个意图回退到相邻根槽。 */
-static bool recover_admission(void)
-{
-    if (meta.phase != PH_OPEN || meta.parts || meta.size || meta.flags ||
-        !(meta.time_flags & TF_START_MONO))
-        return true; /* GCARCH01 的已受理零字节轮没有时间字段，保留原有语义。 */
-    char path[48];
-    catalog_t previous;
-    int found = manifest_for(meta.id, path, &previous);
-    if (found != SLOT_MISSING)
-        return found != SLOT_IO || fail(FR_DISK_ERR);
-    // 旧版只有在创建 RUN.MF 成功后才返回开轮成功。此前掉电或分配失败不能成为新档案。
-    FRESULT fr = f_open(&state_file, CATALOG, FA_READ);
-    if (fr != FR_OK)
-        return fail(fr);
-    uint32_t seq = meta.seq - 1u;
-    bool ok = f_lseek(&state_file, (seq & 1u) * SECTOR) == FR_OK &&
-              read_all(&state_file, sector, SECTOR) && decode(&previous, false) &&
-              previous.seq == seq && previous.high_id < meta.id;
-    if (f_close(&state_file) != FR_OK || !ok)
-        return fail(FR_INVALID_OBJECT);
-    meta = previous; /* 保持只读；下一次显式事务交替覆盖被撤回的意图。 */
-    return true;
-}
-
 bool tf_archive_init(void)
 {
     // 挂载使旧句柄失效；启动及空闲探卡都不向可能已替换的卡同步旧缓存。
@@ -767,8 +742,6 @@ bool tf_archive_init(void)
     have_catalog = read_slots(CATALOG, false, &meta) == 1;
     if (!have_catalog)
         return fail(FR_INVALID_OBJECT);
-    if (!recover_admission())
-        return false;
     info.id = meta.id;
     if (meta.phase == PH_EMPTY)
     {

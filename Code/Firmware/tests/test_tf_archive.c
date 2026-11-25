@@ -257,6 +257,101 @@ static void test_full_before_begin_keeps_history(void)
     TEST_ASSERT_EQUAL_UINT32(filled, stat.fsize);
 }
 
+/** @brief 遍历目录分配、清单预留、根槽提交的写边界。返回失败后不得枚举掉电轮。 */
+static void test_admission_power_cuts(void)
+{
+    bool saw_reservation = false, saw_admitted = false;
+    for (int cut = 0; cut < 40; ++cut)
+    {
+        tf_volume_reset();
+        TEST_ASSERT_TRUE(tf_archive_init());
+        run_store_info_t first = single_run(1);
+        single_run(2);
+        tf_volume_fail_after(cut);
+        bool admitted = tf_archive_begin(3);
+        tf_volume_fail_after(-1);
+        TEST_ASSERT_TRUE(tf_archive_init());
+        tf_archive_desc_t desc;
+        TEST_ASSERT_EQUAL_INT(admitted, tf_archive_describe(3, &desc));
+        TEST_ASSERT_EQUAL_UINT32(admitted ? 3 : 2, tf_archive_watermark());
+        TEST_ASSERT_TRUE(tf_archive_delete(1, first.size, first.crc));
+        TEST_ASSERT_TRUE(tf_archive_describe(2, &desc));
+        if (admitted)
+        {
+            saw_admitted = true;
+            TEST_ASSERT_TRUE(tf_archive_describe(3, &desc));
+            TEST_ASSERT_TRUE(desc.info.partial && desc.info.size == 0);
+            TEST_ASSERT_TRUE(tf_archive_delete(3, 0, 0));
+            continue;
+        }
+        FILINFO stat;
+        bool orphan = f_stat("0:/GCARCH1/00000003/RUN.MF", &stat) == FR_OK;
+        // 先跨过一份真实预约，再以另一份预约测试同号重试。
+        uint32_t next = orphan && !saw_reservation ? 4 : 3;
+        saw_reservation |= orphan;
+        single_run(next);
+        TEST_ASSERT_TRUE(tf_archive_init());
+        uint32_t cursor = 0, mask = 0;
+        int result;
+        while ((result = tf_archive_next(cursor, &cursor, &desc)) == 1)
+        {
+            TEST_ASSERT_TRUE(desc.info.id == 2 || desc.info.id == next);
+            mask |= 1u << desc.info.id;
+        }
+        TEST_ASSERT_EQUAL_INT(0, result);
+        TEST_ASSERT_EQUAL_UINT32((1u << 2) | (1u << next), mask);
+    }
+    TEST_ASSERT_TRUE(saw_reservation && saw_admitted);
+}
+
+/** @brief 已返回成功的零样本轮以有效根 OPEN 为准，清单丢失后仍保留轮号和恢复原因。 */
+static void test_admitted_empty_run_without_manifest(void)
+{
+    run_store_info_t first = single_run(1);
+    single_run(2);
+    TEST_ASSERT_TRUE(tf_archive_begin(3));
+    TEST_ASSERT_EQUAL_INT(FR_OK, f_unlink("0:/GCARCH1/00000003/RUN.MF"));
+    protect = true;
+    TEST_ASSERT_TRUE(tf_archive_init());
+    TEST_ASSERT_EQUAL_UINT32(3, tf_archive_watermark());
+    tf_archive_desc_t desc;
+    TEST_ASSERT_TRUE(tf_archive_describe(3, &desc));
+    TEST_ASSERT_TRUE(desc.info.partial && desc.info.flags == RUN_END_RECOVERED);
+    TEST_ASSERT_TRUE(desc.info.size == 0 && desc.info.crc == 0);
+    TEST_ASSERT_EQUAL_UINT8(TF_START_MONO, desc.time_flags);
+    TEST_ASSERT_TRUE(tf_archive_describe(1, &desc));
+    protect = false;
+    TEST_ASSERT_TRUE(tf_archive_delete(1, first.size, first.crc));
+    TEST_ASSERT_TRUE(tf_archive_init());
+    TEST_ASSERT_TRUE(tf_archive_describe(2, &desc));
+    TEST_ASSERT_TRUE(tf_archive_describe(3, &desc));
+    TEST_ASSERT_TRUE(desc.info.size == 0 && desc.info.flags == RUN_END_RECOVERED);
+    TEST_ASSERT_FALSE(tf_archive_begin(3));
+}
+
+/** @brief GCARCH01 单个有效根槽的零字节 OPEN 没有时间和独立清单，仍是已受理轮。 */
+static void test_legacy_empty_open(void)
+{
+    // 旧槽向量：序号 0、OPEN=2、轮号 3、零段零字节；前 40 B 的 zlib CRC 为 7db8f42a。
+    static const uint8_t old[1024] = {
+        'G','C','A','R','C','H','0','1', [12]=2, [16]=3, [40]=0x2a,0xf4,0xb8,0x7d};
+    TEST_ASSERT_EQUAL_INT(FR_OK, f_mkdir("0:/GCARCH1"));
+    FIL file;
+    UINT written;
+    TEST_ASSERT_EQUAL_INT(FR_OK, f_open(&file, "0:/GCARCH1/STATE.BIN", FA_CREATE_NEW | FA_WRITE));
+    TEST_ASSERT_EQUAL_INT(FR_OK, f_write(&file, old, sizeof old, &written));
+    TEST_ASSERT_EQUAL_UINT(sizeof old, written);
+    TEST_ASSERT_EQUAL_INT(FR_OK, f_close(&file));
+    protect = true;
+    TEST_ASSERT_TRUE(tf_archive_init());
+    tf_archive_desc_t desc;
+    TEST_ASSERT_TRUE(tf_archive_describe(3, &desc));
+    TEST_ASSERT_EQUAL_UINT32(3, tf_archive_watermark());
+    TEST_ASSERT_TRUE(desc.info.partial && desc.info.size == 0 && desc.info.crc == 0);
+    TEST_ASSERT_EQUAL_UINT8(RUN_END_RECOVERED, desc.info.flags);
+    TEST_ASSERT_EQUAL_UINT8(0, desc.time_flags);
+}
+
 /** @brief 一轮 READY 槽损坏时报告其轮号，仍能读完整后续轮；一次真实扇区读错则终止枚举。 */
 static void test_skip_bad_manifest_and_continue(void)
 {
@@ -533,6 +628,9 @@ int main(void)
     RUN_TEST(test_segments_and_replay);
     RUN_TEST(test_full_card_seals_prefix);
     RUN_TEST(test_full_before_begin_keeps_history);
+    RUN_TEST(test_admission_power_cuts);
+    RUN_TEST(test_admitted_empty_run_without_manifest);
+    RUN_TEST(test_legacy_empty_open);
     RUN_TEST(test_power_cut_during_delete);
     RUN_TEST(test_unknown_namespace);
     RUN_TEST(test_protected_card);
